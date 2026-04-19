@@ -1,0 +1,133 @@
+detectors:
+  face:
+    kind: "eye"
+    method: "face_assisted"
+    min_confidence: 0.60
+    clahe: true
+    clahe_clip_limit: 2.0
+    clahe_grid_size: 8
+    blur_ksize: 3
+    disagreement_threshold_px: 12
+    disagreement_ratio: 0.08
+    eye_band_top_ratio: 0.24
+    eye_band_bottom_ratio: 0.64
+    eye_side_margin_ratio: 0.08
+    eye_inner_gap_ratio: 0.12
+    eye_expected_vertical_ratio: 0.56
+    eye_score_percentile: 86
+    eye_region_kernel: 3
+    face_expected_eye_ratio: 0.44
+    face:
+      downscale: 0.38
+      cascade: "haarcascade_frontalface_default.xml"
+      scale_factor: 1.12
+      min_neighbors: 6
+      min_size: 70
+    eye_cascade:
+      cascade: "haarcascade_eye_tree_eyeglasses.xml"
+      scale_factor: 1.08
+      min_neighbors: 6
+      min_width: 22
+      min_height: 14
+  light:
+    # Light 检测参数（与 configs/detector.example.yaml 的 detector 同一语义）
+    #
+    # 参数关系：
+    # 1) final_threshold = max(base_threshold, percentile(response))
+    # 2) local_contrast=true 时使用 contrast_*；否则使用 threshold/adaptive_*
+    # 3) confidence_scale 越大，confidence 越低；min_confidence 为最终门槛
+    # 4) morph_* 先合并二值连通域，peak_* 再在连通域内做拆峰
+    # 5) downscale 会自动按比例回推点位与面积阈值
+    kind: "light"
+    # clahe_multi / threshold / max_response / blob
+    method: "clahe_multi"
+    # 低于该置信度会被判为 low_confidence
+    min_confidence: 0.45
+
+    # --- 预处理 ---
+    clahe: true
+    clahe_clip_limit: 2.0
+    clahe_grid_size: 8
+    blur_ksize: 3
+
+    # --- ROI / 速度 ---
+    # roi: [x, y, w, h]；null 或未填写表示整幅图
+    roi: null
+    downscale: 0.65
+
+    # --- 阈值路径 ---
+    # [local_contrast=false]
+    threshold: 235
+    adaptive_threshold: true
+    adaptive_percentile: 99.2
+    # [local_contrast=true]
+    local_contrast: true
+    contrast_kernel: 33
+    contrast_sigma: 0.0
+    contrast_threshold: 7
+    contrast_adaptive_threshold: true
+    contrast_adaptive_percentile: 99.0
+    # 下面两项通常保持 false，仅在特殊场景尝试
+    contrast_normalize: false
+    contrast_clahe: false
+    contrast_clahe_clip_limit: 1.6
+    contrast_clahe_grid_size: 8
+
+    # --- 候选筛选 ---
+    min_response_peak: 6.0
+    min_peak_to_mean_ratio: 1.07
+    min_area: 18
+    max_area: 2500
+    min_aspect_ratio: 0.35
+    max_aspect_ratio: 3.5
+
+    # --- 形态学 ---
+    morph_kernel: 3
+    morph_iterations: 1
+
+    # --- 多候选 / 拆峰 ---
+    max_candidates: 3
+    max_peaks_per_component: 2
+    min_peak_distance_px: 6.0
+    peak_kernel: 5
+    peak_window_radius: 8
+    peak_relative_threshold: 0.88
+    peak_window_floor_ratio: 0.72
+
+    # --- 置信度缩放 ---
+    confidence_scale: 55
+
+    # --- 仅其他 method 使用（按需取消注释） ---
+    # method=max_response:
+    # centroid_radius: 5
+    # local_background: 0
+    #
+    # method=blob:
+    # min_threshold: 150
+    # max_threshold: 255
+    # threshold_step: 5
+    # filter_by_circularity: false
+    # min_circularity: 0.4
+
+matching:
+  max_epipolar_error_px: 4.0
+  min_disparity_px: 1.0
+  max_disparity_px: 2000.0
+  epipolar_weight: 1.0
+  order_weight: 0.8
+  area_weight: 0.25
+  confidence_weight: 0.5
+
+smoothing:
+  alpha_3d: 0.35
+  alpha_px: 0.35
+
+tracking:
+  max_missing_face_frames: 4
+
+threading:
+  max_workers: 8
+  opencv_num_threads: 1
+  idle_sleep_s: 0.012
+
+show_preview: true

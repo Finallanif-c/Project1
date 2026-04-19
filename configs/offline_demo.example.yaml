@@ -1,0 +1,80 @@
+videos:
+  face_left: "data/recordings/session1/face_left.avi"
+  face_right: "data/recordings/session1/face_right.avi"
+  light_left: "data/recordings/session1/light_left.avi"
+  light_right: "data/recordings/session1/light_right.avi"
+
+timestamps_npz: "data/recordings/session1/timestamps.npz"
+
+calibration:
+  face_stereo: "data/simple/calib/face/face_pair_extrinsic.yaml"
+  light_stereo: "data/simple/calib/light/light_pair_extrinsic.yaml"
+  unified: "data/simple/unified/unified_transform.yaml"
+
+screen_config: "configs/screen.example.yaml"
+
+runtime:
+  detectors:
+    face:
+      kind: "eye"
+      method: "face_assisted"
+      min_confidence: 0.62
+      clahe: true
+      clahe_clip_limit: 2.0
+      clahe_grid_size: 8
+      blur_ksize: 5
+      disagreement_threshold_px: 12
+      disagreement_ratio: 0.08
+      face:
+        downscale: 0.5
+        cascade: "haarcascade_frontalface_default.xml"
+        scale_factor: 1.12
+        min_neighbors: 6
+        min_size: 90
+      eye_cascade:
+        cascade: "haarcascade_eye_tree_eyeglasses.xml"
+        scale_factor: 1.08
+        min_neighbors: 6
+        min_width: 22
+        min_height: 14
+    light:
+      kind: "light"
+      method: "clahe_multi"
+      min_confidence: 0.45
+      clahe: true
+      clahe_clip_limit: 2.0
+      clahe_grid_size: 8
+      blur_ksize: 3
+      adaptive_threshold: true
+      adaptive_percentile: 99.2
+      local_contrast: true
+      contrast_kernel: 33
+      contrast_sigma: 0.0
+      contrast_threshold: 7
+      contrast_adaptive_threshold: true
+      contrast_adaptive_percentile: 99.0
+      min_response_peak: 6.0
+      min_peak_to_mean_ratio: 1.07
+      threshold: 235
+      min_area: 18
+      max_area: 2500
+      min_aspect_ratio: 0.35
+      max_aspect_ratio: 3.5
+      morph_kernel: 5
+      morph_iterations: 2
+      max_candidates: 6
+      confidence_scale: 55
+  matching:
+    max_epipolar_error_px: 4.0
+    min_disparity_px: 1.0
+    max_disparity_px: 2000.0
+    epipolar_weight: 1.0
+    order_weight: 0.8
+    area_weight: 0.25
+    confidence_weight: 0.5
+  smoothing:
+    alpha_3d: 0.35
+    alpha_px: 0.35
+  tracking:
+    max_missing_face_frames: 3
+  show_preview: true

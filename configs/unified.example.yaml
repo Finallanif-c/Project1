@@ -1,0 +1,29 @@
+world_frame: "light_line_world_frame"
+
+observability:
+  min_line_pairs: 2
+  min_points_per_line: 3
+  min_nonparallel_angle_deg: 5.0
+
+optimization:
+  direction_weight: 1.0
+  line_distance_weight: 1.0
+
+frame_definition:
+  primary_line_label: "main_line"
+  secondary_line_label: "second_line"
+  origin_mode: "primary_line_centroid"
+  up_hint_light_local: [0.0, -1.0, 0.0]
+
+line_pairs:
+  - label: "main_line"
+    face_line_yaml: "data/recon/main_line/face_line.yaml"
+    light_line_yaml: "data/recon/main_line/light_line.yaml"
+
+  - label: "second_line"
+    face_line_yaml: "data/recon/second_line/face_line.yaml"
+    light_line_yaml: "data/recon/second_line/light_line.yaml"
+
+  - label: "third_line"
+    face_line_yaml: "data/recon/third_line/face_line.yaml"
+    light_line_yaml: "data/recon/third_line/light_line.yaml"

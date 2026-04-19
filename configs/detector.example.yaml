@@ -1,0 +1,130 @@
+# Light 检测配置（detector 结构）
+#
+# 这份文件用于亮点/车灯检测。可被如下入口读取：
+# - test-side-stereo --detector-config ...
+# - quick-test-side --side light（当前逻辑会优先尝试 detector_config）
+#
+# 参数关系总览：
+# 1) 阈值总是走“基础阈值 vs 自适应分位数阈值”取较大值：
+#    final_threshold = max(base_threshold, percentile(response))
+# 2) local_contrast=false 时用 threshold/adaptive_*；为 true 时改用 contrast_* 这套。
+# 3) confidence_scale 越大，计算出的 confidence 越小；min_confidence 是最终硬门槛。
+# 4) morph_* 先影响连通域“合并”；max_peaks_per_component/peak_* 再做“拆峰”。
+# 5) downscale 会自动按比例回推坐标和面积阈值，不需要手动按比例改 min_area/max_area。
+#
+# 推荐调参顺序：
+# 1. 先固定 method=clahe_multi + local_contrast=true
+# 2. 调“能不能检出”：contrast_threshold / min_response_peak / min_peak_to_mean_ratio
+# 3. 调“误检多少”：min_area/max_area + aspect_ratio + morph_*
+# 4. 调“多灯分离”：max_peaks_per_component + min_peak_distance_px + peak_*
+# 5. 调“稳定输出”：confidence_scale + min_confidence + max_candidates
+detector:
+  # 路由类型。detect_target 会依据 kind 选择 bright_spot 分支。
+  kind: "light"
+
+  # 算法分支：
+  # - clahe_multi（推荐，多候选、可拆峰）
+  # - threshold（简单二值连通域）
+  # - max_response（全局最亮点）
+  # - blob（OpenCV SimpleBlobDetector）
+  method: "clahe_multi"
+
+  # 全局置信度下限。低于该值会被判定为 low_confidence。
+  min_confidence: 0.45
+
+  # --- ROI / 速度 ---
+  # 限制检测区域 [x, y, w, h]；null 表示整幅图检测。
+  roi: null
+  # 缩放检测图像（0~1 提速，1.0 不缩放）。越小越快，但细节损失越多。
+  downscale: 0.85
+
+  # --- 预处理 ---
+  # 对灰度图做 CLAHE（暗场增强/逆光增强常有帮助）。
+  clahe: true
+  # CLAHE 增强强度。增大可提升弱亮点，也可能放大噪声。
+  clahe_clip_limit: 2.0
+  # CLAHE 网格大小。小网格更“局部”，大网格更“整体”。
+  clahe_grid_size: 8
+  # 高斯模糊核大小（建议奇数）。增大可抑制噪声，但会糊小亮点。
+  blur_ksize: 3
+
+  # --- 响应图选择 ---
+  # false: 直接在灰度强度上阈值
+  # true : 用局部对比响应（gray - local_background）阈值，抗环境光更好
+  local_contrast: true
+
+  # [仅 local_contrast=false 生效] 基础强度阈值
+  threshold: 235
+  # [仅 local_contrast=false 生效] 是否启用分位数自适应阈值
+  adaptive_threshold: true
+  # [仅 local_contrast=false 生效] 分位数（50~100）
+  adaptive_percentile: 99.2
+
+  # [仅 local_contrast=true 生效] 局部背景估计高斯核（奇数）
+  contrast_kernel: 33
+  # [仅 local_contrast=true 生效] 高斯 sigma（0 表示按核大小自动）
+  contrast_sigma: 0.0
+  # [仅 local_contrast=true 生效] 基础响应阈值
+  contrast_threshold: 7
+  # [仅 local_contrast=true 生效] 是否启用响应分位数自适应阈值
+  contrast_adaptive_threshold: true
+  # [仅 local_contrast=true 生效] 响应分位数（60~100）
+  contrast_adaptive_percentile: 99.0
+  # [仅 local_contrast=true 生效] 是否把响应图归一化到 0~255
+  contrast_normalize: false
+  # [仅 local_contrast=true 生效] 是否对响应图再做 CLAHE
+  contrast_clahe: false
+  # [仅 local_contrast=true 且 contrast_clahe=true 生效]
+  contrast_clahe_clip_limit: 1.6
+  # [仅 local_contrast=true 且 contrast_clahe=true 生效]
+  contrast_clahe_grid_size: 8
+
+  # --- 连通域筛选 ---
+  # 候选区域峰值响应下限（抑制弱反光/背景亮区）
+  min_response_peak: 6.0
+  # 候选区域峰均比下限（越大越偏好“尖亮点”）
+  min_peak_to_mean_ratio: 1.07
+  # 候选面积范围（按检测尺度自动补偿）
+  min_area: 18
+  max_area: 2500
+  # 候选包围框长宽比范围
+  min_aspect_ratio: 0.35
+  max_aspect_ratio: 3.5
+
+  # --- 形态学 ---
+  # 二值图闭开运算核。大核更抗噪，但易把近邻亮点粘连。
+  morph_kernel: 5
+  # 闭运算迭代次数。次数越高，连接/填孔更强。
+  morph_iterations: 2
+
+  # --- 多候选 / 拆峰 ---
+  # 最多保留候选数量。太大易增加左右匹配歧义；太小可能漏灯。
+  max_candidates: 6
+  # 单个连通域最多拆分出多少峰。
+  max_peaks_per_component: 3
+  # 峰之间最小距离（像素）
+  min_peak_distance_px: 6.0
+  # 局部极大值检测核（奇数）
+  peak_kernel: 7
+  # 峰局部加权质心窗口半径
+  peak_window_radius: 8
+  # 峰阈值相对该连通域最大值的比例（0.5~1）
+  peak_relative_threshold: 0.88
+  # 局部窗口强像素下限比例（0.4~1）
+  peak_window_floor_ratio: 0.72
+
+  # --- 置信度缩放 ---
+  # 置信度约为 min(1, score / confidence_scale)。值越大，置信度越保守。
+  confidence_scale: 55
+
+  # --- 仅其他 method 使用的可选参数 ---
+  # method=max_response:
+  # centroid_radius: 5
+  # local_background: 0
+  #
+  # method=blob:
+  # min_threshold: 150
+  # max_threshold: 255
+  # threshold_step: 5
+  # filter_by_circularity: false
+  # min_circularity: 0.4

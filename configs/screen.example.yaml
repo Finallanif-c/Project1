@@ -1,0 +1,27 @@
+screen:
+  width_px: 1920
+  height_px: 1080
+  corners_world:
+    C0:
+    - 0.0
+    - 0.0
+    - 0.0
+    C1:
+    - 0.53
+    - 0.0
+    - 0.0
+    C2:
+    - 0.53
+    - -0.3
+    - 0.0
+    C3:
+    - 0.0
+    - -0.3
+    - 0.0
+display:
+  monitor_index: 1
+  fullscreen: true
+  spot_radius_px: 80.0
+  edge_softness_px: 20.0
+  invert_y: false
+  debug_visualization: true

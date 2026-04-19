@@ -1,0 +1,37 @@
+detector:
+  kind: "eye"
+  method: "face_assisted"
+  min_confidence: 0.62
+  clahe: true
+  clahe_clip_limit: 2.0
+  clahe_grid_size: 8
+  blur_ksize: 5
+  disagreement_threshold_px: 12
+  disagreement_ratio: 0.08
+  eye_band_top_ratio: 0.24
+  eye_band_bottom_ratio: 0.64
+  eye_side_margin_ratio: 0.08
+  eye_inner_gap_ratio: 0.12
+  eye_expected_vertical_ratio: 0.56
+  eye_score_percentile: 86
+  eye_region_kernel: 3
+  face_expected_eye_ratio: 0.44
+  face:
+    downscale: 0.5
+    cascade: "haarcascade_frontalface_default.xml"
+    scale_factor: 1.12
+    min_neighbors: 6
+    min_size: 90
+  eye_cascade:
+    cascade: "haarcascade_eye_tree_eyeglasses.xml"
+    scale_factor: 1.08
+    min_neighbors: 6
+    min_width: 22
+    min_height: 14
+  threshold: 65
+  min_area: 20
+  max_area: 4000
+  min_circularity: 0.15
+  morph_kernel: 5
+  confidence_scale: 25
+  roi: null

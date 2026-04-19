@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dynamic-anti-glare"
+version = "0.1.0"
+description = "Multi-camera calibration, unified coordinates, and screen mapping for a dynamic anti-glare system."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+  "opencv-python>=4.8",
+  "PyYAML>=6.0",
+  "scipy>=1.11",
+]
+
+[project.scripts]
+anti-glare = "anti_glare.cli:main"
+anti-glare-gui = "anti_glare.gui.app:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,56 @@
+paths:
+  camera_config: "configs/cameras.yaml"
+  pattern_config: "configs/chessboard.example.yaml"
+  detector_config: "configs/detector.example.yaml"
+  eye_detector_config: "configs/eye_detector.example.yaml"
+  screen_config: "configs/screen.example.yaml"
+  runtime_config: "configs/runtime.example.yaml"
+  data_root: "data/simple"
+  face_stereo_yaml: "data/simple/calib/face/face_pair_extrinsic.yaml"
+  light_stereo_yaml: "data/simple/calib/light/light_pair_extrinsic.yaml"
+  unified_yaml: "data/simple/unified/unified_transform.yaml"
+
+binding:
+  max_devices: 12
+  backend: "dshow"
+
+recording:
+  codec: "MJPG"
+  board_duration_s: null
+  unified_duration_s: null
+
+sampling:
+  mono_stride: 15
+  mono_max_frames_per_camera: 40
+  stereo_stride: 15
+  stereo_max_pairs: 40
+  stereo_max_delta_s: 0.04
+
+exposure_defaults:
+  board:
+    face: null
+    light: null
+  unified:
+    face: null
+    light: null
+
+gain_defaults:
+  board:
+    face: null
+    light: null
+  unified:
+    face: null
+    light: null
+
+unified:
+  world_frame: "light_line_world_frame"
+  min_line_pairs: 2
+  min_points_per_line: 3
+  min_nonparallel_angle_deg: 5.0
+  direction_weight: 1.0
+  line_distance_weight: 1.0
+  line_sample_extent_m: 0.5
+  primary_line_label: "line1"
+  secondary_line_label: "line2"
+  origin_mode: "primary_line_centroid"
+  up_hint_light_local: [0.0, -1.0, 0.0]

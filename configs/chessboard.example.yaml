@@ -1,0 +1,7 @@
+pattern:
+  squares_x: 10
+  squares_y: 7
+  inner_corners_x: 9
+  inner_corners_y: 6
+  square_size_m: 0.025
+  detector: "findChessboardCornersSB"

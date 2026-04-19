@@ -1,0 +1,32 @@
+devices:
+  face_left:
+    preferred_name: "2M"
+    backend: "dshow"
+    bind_mode: "manual_confirm"
+    saved_index: 0
+  face_right:
+    preferred_name: "2M"
+    backend: "dshow"
+    bind_mode: "manual_confirm"
+    saved_index: 1
+  light_left:
+    preferred_name: "XC-CAMERA"
+    backend: "dshow"
+    bind_mode: "manual_confirm"
+    saved_index: 2
+  light_right:
+    preferred_name: "XC-CAMERA"
+    backend: "dshow"
+    bind_mode: "manual_confirm"
+    saved_index: 3
+
+capture:
+  width: 1280
+  height: 720
+  fps: 30
+  mjpeg: true
+  exposure: -6
+  gain: 0
+  buffer_size: 1
+  reconnect_interval_s: 0.5
+  reconnect_max_interval_s: 3.0
