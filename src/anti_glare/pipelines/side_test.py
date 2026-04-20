@@ -31,6 +31,7 @@ LIGHT_DEBUG_STAGE_ORDER: tuple[tuple[str, str], ...] = (
     ("input", "input"),
     ("gray", "gray"),
     ("response", "response"),
+    ("roi_mask", "roi_mask"),
     ("binary_threshold", "binary_threshold"),
     ("binary_morph", "binary_morph"),
 )
@@ -120,8 +121,15 @@ def _to_debug_canvas(stage_key: str, stage_image: np.ndarray, role: str, meta: d
     threshold = meta.get("threshold")
     if threshold is not None and stage_key in {"binary_threshold", "binary_morph", "response"}:
         lines.append(f"threshold={float(threshold):.1f}")
+    base_threshold = meta.get("base_threshold")
+    sensitive_threshold = meta.get("sensitive_threshold")
+    if stage_key in {"response", "binary_threshold", "binary_morph"}:
+        if base_threshold is not None:
+            lines.append(f"base={float(base_threshold):.1f}")
+        if sensitive_threshold is not None:
+            lines.append(f"roi={float(sensitive_threshold):.1f}")
     response_mode = meta.get("response_mode")
-    if response_mode is not None and stage_key in {"response", "binary_threshold", "binary_morph"}:
+    if response_mode is not None and stage_key in {"response", "binary_threshold", "binary_morph", "roi_mask"}:
         lines.append(f"mode={response_mode}")
 
     y = 26
@@ -183,7 +191,6 @@ def run_side_local_test(
     success: list[bool] = []
 
     default_kind = "eye" if normalized_side == "face" else "bright_spot"
-    matching_cfg = {"max_epipolar_error_px": 4.0, "min_disparity_px": 1.0, "max_disparity_px": 2000.0}
     idle_sleep_s = 0.01
     debug_windows: set[str] = set()
 
@@ -238,18 +245,16 @@ def run_side_local_test(
                     right_candidates, right_debug = right_candidates_future.result()
                     _show_light_debug_windows(roles[0], left_debug, debug_windows)
                     _show_light_debug_windows(roles[1], right_debug, debug_windows)
-                    matches = triangulator.match_and_triangulate(left_candidates, right_candidates, matching_cfg)
-                    if matches:
-                        best_match = max(matches, key=lambda item: item.triangulation.confidence)
-                        left_detection = best_match.left_detection
-                        right_detection = best_match.right_detection
-                        tri = best_match.triangulation
-                        light_status = f"matches={len(matches)}"
-                    else:
-                        left_detection = left_candidates[0]
-                        right_detection = right_candidates[0]
-                        tri = triangulator.triangulate(left_detection, right_detection)
-                        light_status = "matches=0"
+                    left_detection = next(
+                        (item for item in left_candidates if item.success and item.point is not None),
+                        left_candidates[0],
+                    )
+                    right_detection = next(
+                        (item for item in right_candidates if item.success and item.point is not None),
+                        right_candidates[0],
+                    )
+                    tri = triangulator.triangulate(left_detection, right_detection)
+                    light_status = f"det=({int(left_detection.success)}, {int(right_detection.success)})"
                 else:
                     left_detection_future = executor.submit(detect_target, left_packet.image, detector_cfg, default_kind)
                     right_detection_future = executor.submit(detect_target, right_packet.image, detector_cfg, default_kind)

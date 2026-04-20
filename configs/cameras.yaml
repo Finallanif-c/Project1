@@ -22,8 +22,8 @@ devices:
 capture:
   width: 1280
   height: 720
-  fps: 25
+  fps: 30
   mjpeg: true
   buffer_size: 1
-  reconnect_interval_s: 0.35
-  reconnect_max_interval_s: 2.0
+  reconnect_interval_s: 0.5
+  reconnect_max_interval_s: 3.0

@@ -73,11 +73,6 @@ class DetectionAlgorithmTests(unittest.TestCase):
             "morph_kernel": 3,
             "morph_iterations": 1,
             "max_candidates": 8,
-            "max_peaks_per_component": 3,
-            "min_peak_distance_px": 6.0,
-            "peak_kernel": 7,
-            "peak_window_radius": 8,
-            "peak_relative_threshold": 0.88,
         }
         detections = detect_bright_spots(image, cfg)
         points = [np.asarray(item.point, dtype=np.float64) for item in detections if item.success and item.point is not None]
@@ -85,7 +80,7 @@ class DetectionAlgorithmTests(unittest.TestCase):
         for target in expected:
             self.assertLess(_nearest_distance(target, points), 16.0)
 
-    def test_single_component_with_two_peaks_is_split(self) -> None:
+    def test_single_component_with_two_peaks_returns_single_region_center(self) -> None:
         image = np.zeros((180, 240, 3), dtype=np.uint8)
         cv2.rectangle(image, (70, 60), (170, 120), (185, 185, 185), thickness=-1)
         cv2.circle(image, (95, 90), 8, (255, 255, 255), thickness=-1)
@@ -104,60 +99,49 @@ class DetectionAlgorithmTests(unittest.TestCase):
             "morph_kernel": 3,
             "morph_iterations": 1,
             "max_candidates": 6,
-            "max_peaks_per_component": 4,
-            "min_peak_distance_px": 10.0,
-            "peak_kernel": 7,
-            "peak_relative_threshold": 0.85,
-            "peak_window_radius": 8,
         }
         detections = detect_bright_spots(image, cfg)
         points = [np.asarray(item.point, dtype=np.float64) for item in detections if item.success and item.point is not None]
-        self.assertGreaterEqual(len(points), 2)
-        self.assertLess(_nearest_distance(np.array([95.0, 90.0]), points), 15.0)
-        self.assertLess(_nearest_distance(np.array([145.0, 90.0]), points), 15.0)
+        self.assertGreaterEqual(len(points), 1)
+        self.assertLess(_nearest_distance(np.array([120.0, 90.0]), points), 16.0)
 
         best = detect_bright_spot(image, cfg)
         self.assertTrue(best.success)
         self.assertIsNotNone(best.point)
+        bbox = best.debug.get("bbox")
+        self.assertIsNotNone(bbox)
+        if bbox is not None:
+            self.assertGreater(int(bbox[2]), 40)
+            self.assertGreater(int(bbox[3]), 20)
 
-    def test_local_contrast_detects_spot_in_bright_ambient_scene(self) -> None:
+    def test_dual_threshold_roi_detects_spots_in_bright_ambient_scene(self) -> None:
         h, w = 240, 360
         x = np.linspace(0, 1, w, dtype=np.float64).reshape(1, -1)
         y = np.linspace(0, 1, h, dtype=np.float64).reshape(-1, 1)
         ambient = 206.0 + 28.0 * x + 20.0 * y
         image = np.repeat(ambient[:, :, None], 3, axis=2).astype(np.uint8)
 
-        targets = [np.array([95.0, 120.0]), np.array([265.0, 135.0])]
+        targets = [np.array([95.0, 120.0]), np.array([185.0, 135.0])]
         for target in targets:
             cv2.circle(image, tuple(target.astype(int)), 7, (255, 255, 255), thickness=-1)
         image = cv2.GaussianBlur(image, (7, 7), 1.1)
 
         cfg = {
             "method": "clahe_multi",
-            "clahe": False,
-            "blur_ksize": 3,
-            "threshold": 240,
-            "adaptive_threshold": True,
-            "adaptive_percentile": 99.3,
-            "local_contrast": True,
-            "contrast_kernel": 33,
-            "contrast_threshold": 7,
-            "contrast_adaptive_threshold": True,
-            "contrast_adaptive_percentile": 99.0,
-            "min_response_peak": 6.0,
-            "min_peak_to_mean_ratio": 1.05,
+            "clahe": True,
+            "clahe_clip_limit": 2.0,
+            "clahe_grid_size": 8,
+            "blur_ksize": 0,
+            "base_threshold": 240,
+            "sensitive_threshold": 210,
+            "roi_right_ratio": 0.6,
             "min_area": 12,
             "max_area": 2200,
             "min_aspect_ratio": 0.2,
-            "max_aspect_ratio": 5.0,
+            "max_aspect_ratio": 6.0,
             "morph_kernel": 3,
             "morph_iterations": 1,
             "max_candidates": 6,
-            "max_peaks_per_component": 3,
-            "min_peak_distance_px": 6.0,
-            "peak_kernel": 7,
-            "peak_window_radius": 8,
-            "peak_relative_threshold": 0.85,
         }
         detections = detect_bright_spots(image, cfg)
         points = [np.asarray(item.point, dtype=np.float64) for item in detections if item.success and item.point is not None]
@@ -169,14 +153,9 @@ class DetectionAlgorithmTests(unittest.TestCase):
         image = np.full((180, 260, 3), 232, dtype=np.uint8)
         cfg = {
             "method": "clahe_multi",
-            "clahe": False,
-            "local_contrast": True,
-            "contrast_kernel": 31,
-            "contrast_threshold": 7,
-            "contrast_adaptive_threshold": True,
-            "contrast_adaptive_percentile": 99.0,
-            "min_response_peak": 6.0,
-            "min_peak_to_mean_ratio": 1.05,
+            "clahe": True,
+            "base_threshold": 240,
+            "sensitive_threshold": 210,
             "min_area": 10,
             "max_area": 2000,
             "morph_kernel": 3,
@@ -184,6 +163,29 @@ class DetectionAlgorithmTests(unittest.TestCase):
         }
         detections = detect_bright_spots(image, cfg)
         self.assertFalse(any(item.success for item in detections))
+
+    def test_watermark_crop_ignores_top_edge_glare(self) -> None:
+        image = np.zeros((220, 320, 3), dtype=np.uint8)
+        cv2.circle(image, (160, 4), 4, (255, 255, 255), thickness=-1)
+        cv2.circle(image, (120, 130), 9, (255, 255, 255), thickness=-1)
+
+        cfg = {
+            "method": "clahe_multi",
+            "clahe": True,
+            "base_threshold": 235,
+            "sensitive_threshold": 205,
+            "crop_margin_ratio": 0.05,
+            "min_area": 10,
+            "max_area": 2000,
+            "morph_kernel": 3,
+            "morph_iterations": 1,
+        }
+
+        detections = detect_bright_spots(image, cfg)
+        points = [np.asarray(item.point, dtype=np.float64) for item in detections if item.success and item.point is not None]
+        self.assertGreaterEqual(len(points), 1)
+        self.assertLess(_nearest_distance(np.array([120.0, 130.0]), points), 16.0)
+        self.assertGreater(_nearest_distance(np.array([160.0, 4.0]), points), 30.0)
 
 
 if __name__ == "__main__":

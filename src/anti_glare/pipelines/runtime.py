@@ -11,7 +11,7 @@ import numpy as np
 from anti_glare.capture.binding import ROLE_ORDER, make_mosaic
 from anti_glare.capture.sources import placeholder_frame, release_sources
 from anti_glare.config_io import load_yaml
-from anti_glare.detection.bright_spot import detect_bright_spots, draw_detection, draw_detections
+from anti_glare.detection.bright_spot import draw_detection
 from anti_glare.detection.dispatch import detect_target
 from anti_glare.detection.triangulation import StereoTriangulator
 from anti_glare.display.overlay import SpotOverlayDisplay
@@ -78,32 +78,26 @@ def _default_light_detector() -> dict[str, Any]:
         "clahe": True,
         "clahe_clip_limit": 2.0,
         "clahe_grid_size": 8,
-        "blur_ksize": 3,
-        "downscale": 0.85,
-        "threshold": 235,
-        "adaptive_threshold": True,
-        "adaptive_percentile": 99.2,
-        "local_contrast": True,
+        "blur_ksize": 0,
+        "downscale": 1.0,
+        "crop_margin_ratio": 0.05,
+        "roi_horizon_ratio": 0.5,
+        "roi_top_expand_ratio": 0.1,
+        "roi_left_ratio": 0.0,
+        "roi_right_ratio": 0.6,
+        "base_threshold": 240,
+        "sensitive_threshold": 210,
         "contrast_kernel": 33,
-        "contrast_sigma": 0.0,
-        "contrast_threshold": 7,
-        "contrast_adaptive_threshold": True,
-        "contrast_adaptive_percentile": 99.0,
-        "min_response_peak": 6.0,
-        "min_peak_to_mean_ratio": 1.07,
-        "min_area": 18,
-        "max_area": 2500,
-        "min_aspect_ratio": 0.35,
-        "max_aspect_ratio": 3.5,
-        "morph_kernel": 5,
-        "morph_iterations": 2,
+        "min_peak_delta": 6.0,
+        "min_peak_to_mean_ratio": 1.05,
+        "min_area": 5,
+        "max_area": 5000,
+        "min_aspect_ratio": 0.2,
+        "max_aspect_ratio": 6.0,
+        "min_fill_ratio": 0.0,
+        "morph_kernel": 3,
+        "morph_iterations": 1,
         "max_candidates": 6,
-        "max_peaks_per_component": 3,
-        "min_peak_distance_px": 6.0,
-        "peak_kernel": 7,
-        "peak_window_radius": 8,
-        "peak_relative_threshold": 0.88,
-        "peak_window_floor_ratio": 0.72,
         "confidence_scale": 55,
     }
 
@@ -167,7 +161,6 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
 
     detector_face = runtime_cfg.get("detectors", {}).get("face", _default_face_detector())
     detector_light = runtime_cfg.get("detectors", {}).get("light", _default_light_detector())
-    matching_cfg = runtime_cfg.get("matching", {})
     smoothing_cfg = runtime_cfg.get("smoothing", {})
     tracking_cfg = runtime_cfg.get("tracking", {})
     threading_cfg = runtime_cfg.get("threading", {})
@@ -208,8 +201,8 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
 
                 det_face_left = _failed_detection("camera_missing", method="eye")
                 det_face_right = _failed_detection("camera_missing", method="eye")
-                det_light_left = [_failed_detection("camera_missing", method="clahe_multi")]
-                det_light_right = [_failed_detection("camera_missing", method="clahe_multi")]
+                det_light_left = _failed_detection("camera_missing", method=str(detector_light.get("method", "clahe_multi")))
+                det_light_right = _failed_detection("camera_missing", method=str(detector_light.get("method", "clahe_multi")))
 
                 if face_packets_ready and frame_face_left is not None and frame_face_right is not None:
                     future_face_left = executor.submit(detect_target, frame_face_left, detector_face, "eye")
@@ -217,13 +210,13 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
                     det_face_left = future_face_left.result()
                     det_face_right = future_face_right.result()
                 if light_packets_ready and frame_light_left is not None and frame_light_right is not None:
-                    future_light_left = executor.submit(detect_bright_spots, frame_light_left, detector_light)
-                    future_light_right = executor.submit(detect_bright_spots, frame_light_right, detector_light)
+                    future_light_left = executor.submit(detect_target, frame_light_left, detector_light, "bright_spot")
+                    future_light_right = executor.submit(detect_target, frame_light_right, detector_light, "bright_spot")
                     det_light_left = future_light_left.result()
                     det_light_right = future_light_right.result()
 
                 face_reason = "camera_missing" if not face_packets_ready else "face_missing"
-                light_reason = "camera_missing" if not light_packets_ready else "no_light_matches"
+                light_reason = "camera_missing" if not light_packets_ready else "no_glare_region"
 
                 if face_packets_ready:
                     tri_face = face_triangulator.triangulate(det_face_left, det_face_right)
@@ -236,12 +229,14 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
                 else:
                     face_world = None
 
+                light_world: np.ndarray | None = None
                 if light_packets_ready:
-                    light_matches = light_triangulator.match_and_triangulate(det_light_left, det_light_right, matching_cfg)
-                    if light_matches:
+                    tri_light = light_triangulator.triangulate(det_light_left, det_light_right)
+                    if tri_light.success and tri_light.point_3d is not None:
+                        light_world = T_light_to_world.apply(tri_light.point_3d)
                         light_reason = "ok"
-                else:
-                    light_matches = []
+                    else:
+                        light_reason = tri_light.reason or "no_glare_region"
 
                 if face_world is not None:
                     face_world_smooth = ema(face_world_smooth, face_world, alpha_3d)
@@ -255,16 +250,12 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
 
                 valid_pixels: list[tuple[float, float]] = []
                 last_reason = "hidden"
-                if face_world_smooth is not None:
-                    for match in light_matches:
-                        if not match.triangulation.success or match.triangulation.point_3d is None:
-                            continue
-                        light_world = T_light_to_world.apply(match.triangulation.point_3d)
-                        hit = compute_screen_hit(face_world_smooth, light_world, screen_cfg)
-                        if hit.valid and hit.pixel is not None:
-                            valid_pixels.append(hit.pixel)
-                        elif hit.reason:
-                            last_reason = hit.reason
+                if face_world_smooth is not None and light_world is not None:
+                    hit = compute_screen_hit(face_world_smooth, light_world, screen_cfg)
+                    if hit.valid and hit.pixel is not None:
+                        valid_pixels.append(hit.pixel)
+                    elif hit.reason:
+                        last_reason = hit.reason
 
                 if missing_roles:
                     last_reason = f"camera_missing:{','.join(missing_roles)}"
@@ -284,7 +275,7 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
                         status_text += " camera_partial"
                     overlay.update(overlay_pixels, status_text=status_text)
                 else:
-                    status_text = last_reason if light_matches else light_reason
+                    status_text = last_reason if light_world is not None else light_reason
                     if face_is_held:
                         status_text += " face_held"
                     overlay.update(None, status_text=status_text)
@@ -304,19 +295,19 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
                         "light_left": (
                             placeholder_frame((360, 640, 3), "light_left: reconnecting")
                             if frame_light_left is None
-                            else draw_detections(frame_light_left, det_light_left, "light_left")
+                            else draw_detection(frame_light_left, det_light_left, "light_left")
                         ),
                         "light_right": (
                             placeholder_frame((360, 640, 3), "light_right: reconnecting")
                             if frame_light_right is None
-                            else draw_detections(frame_light_right, det_light_right, "light_right")
+                            else draw_detection(frame_light_right, det_light_right, "light_right")
                         ),
                     }
                     mosaic = make_mosaic(frames, ROLE_ORDER)
                     cv2.putText(mosaic, status_text, (20, 700), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
                     cv2.putText(
                         mosaic,
-                        f"light matches={len(light_matches)} detections=({len([d for d in det_light_left if d.success])}, {len([d for d in det_light_right if d.success])})",
+                        f"light_det=({int(det_light_left.success)}, {int(det_light_right.success)}) tri={int(light_world is not None)}",
                         (20, 735),
                         cv2.FONT_HERSHEY_SIMPLEX,
                         0.65,

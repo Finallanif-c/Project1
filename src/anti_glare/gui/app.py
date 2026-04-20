@@ -5,6 +5,7 @@ import queue
 import subprocess
 import sys
 import threading
+import traceback
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -25,12 +26,26 @@ from anti_glare.gui.tasks import (
 )
 
 
+def _is_project_root(path: Path) -> bool:
+    return (path / "src" / "anti_glare" / "cli.py").exists() and (path / "configs").is_dir()
+
+
 def _project_root() -> Path:
+    candidates: list[Path] = []
     current = Path(__file__).resolve()
-    for parent in current.parents:
-        if (parent / "src" / "anti_glare" / "cli.py").exists():
-            return parent
-    return Path.cwd()
+    candidates.extend(current.parents)
+    cwd = Path.cwd().resolve()
+    candidates.extend([cwd, *cwd.parents])
+
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if _is_project_root(resolved):
+            return resolved
+    return cwd
 
 
 class AntiGlareWorkbench(ttk.Frame):
@@ -49,8 +64,8 @@ class AntiGlareWorkbench(ttk.Frame):
         self.process_done_announced = False
         self.reader_threads: list[threading.Thread] = []
 
-        self.python_var = tk.StringVar(value=sys.executable)
-        self.workflow_var = tk.StringVar(value=default_workflow_config)
+        self.python_var = tk.StringVar(value=sys.executable or "python")
+        self.workflow_var = tk.StringVar(value=self._default_workflow_value(default_workflow_config))
         self.log_level_var = tk.StringVar(value=self._normalize_level(default_log_level))
 
         self.selected_task_var = tk.StringVar(value="")
@@ -77,8 +92,25 @@ class AntiGlareWorkbench(ttk.Frame):
         normalized = (level or DEFAULT_LOG_LEVEL).strip().upper()
         return normalized if normalized in VALID_LOG_LEVELS else DEFAULT_LOG_LEVEL
 
+    def _resolve_project_path(self, raw_path: str | Path) -> Path:
+        path = Path(str(raw_path)).expanduser()
+        if not path.is_absolute():
+            path = (self.project_root / path).resolve()
+        return path
+
+    def _resolved_workflow_path(self) -> Path:
+        raw = self.workflow_var.get().strip()
+        target = raw or DEFAULT_WORKFLOW_CONFIG
+        return self._resolve_project_path(target)
+
+    def _default_workflow_value(self, configured_path: str) -> str:
+        candidate = self._resolve_project_path(configured_path)
+        if candidate.exists():
+            return str(candidate)
+        return configured_path
+
     def _build_ui(self) -> None:
-        self.master.title("Dynamic Anti-Glare Workbench")
+        self.master.title("Anti-Glare Workbench")
         self.master.geometry("1320x860")
         self.master.minsize(1080, 720)
         self.master.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -116,7 +148,11 @@ class AntiGlareWorkbench(ttk.Frame):
         )
         level_combo.grid(row=2, column=1, sticky="w", pady=4)
         ttk.Label(frame, text=f"项目目录: {self.project_root}").grid(
-            row=2, column=2, sticky="e", pady=4, padx=(8, 0)
+            row=2,
+            column=2,
+            sticky="e",
+            pady=4,
+            padx=(8, 0),
         )
 
         self.python_var.trace_add("write", lambda *_: self._refresh_command_preview())
@@ -156,7 +192,12 @@ class AntiGlareWorkbench(ttk.Frame):
         task_frame = ttk.LabelFrame(right, text="任务参数", padding=10)
         task_frame.grid_columnconfigure(0, weight=1)
         task_frame.grid_rowconfigure(1, weight=1)
-        ttk.Label(task_frame, textvariable=self.help_var, foreground="#374151").grid(row=0, column=0, sticky="w", pady=(0, 8))
+        ttk.Label(task_frame, textvariable=self.help_var, foreground="#374151").grid(
+            row=0,
+            column=0,
+            sticky="w",
+            pady=(0, 8),
+        )
 
         self.form_frame = ttk.Frame(task_frame)
         self.form_frame.grid(row=1, column=0, sticky="nsew")
@@ -165,7 +206,11 @@ class AntiGlareWorkbench(ttk.Frame):
         preview_frame = ttk.LabelFrame(task_frame, text="命令预览", padding=8)
         preview_frame.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         preview_frame.grid_columnconfigure(0, weight=1)
-        ttk.Entry(preview_frame, textvariable=self.command_preview_var, state="readonly").grid(row=0, column=0, sticky="ew")
+        ttk.Entry(preview_frame, textvariable=self.command_preview_var, state="readonly").grid(
+            row=0,
+            column=0,
+            sticky="ew",
+        )
 
         right.add(task_frame, weight=2)
 
@@ -188,8 +233,7 @@ class AntiGlareWorkbench(ttk.Frame):
         for group in TASK_GROUPS:
             parent = self.task_tree.insert("", tk.END, iid=f"group::{group}", text=group, open=True)
             for key in by_group.get(group, []):
-                title = TASK_DEFINITIONS[key].title
-                self.task_tree.insert(parent, tk.END, iid=f"task::{key}", text=title)
+                self.task_tree.insert(parent, tk.END, iid=f"task::{key}", text=TASK_DEFINITIONS[key].title)
 
     def _ensure_initial_selection(self) -> None:
         keys = task_keys()
@@ -205,9 +249,8 @@ class AntiGlareWorkbench(ttk.Frame):
         if not selected:
             return
         iid = selected[0]
-        if not iid.startswith("task::"):
-            return
-        self._set_selected_task(iid.split("::", 1)[1])
+        if iid.startswith("task::"):
+            self._set_selected_task(iid.split("::", 1)[1])
 
     def _set_selected_task(self, task_key: str) -> None:
         if task_key not in TASK_DEFINITIONS:
@@ -226,12 +269,18 @@ class AntiGlareWorkbench(ttk.Frame):
         defaults = default_values_for_task(task_key)
 
         if not definition.fields:
-            ttk.Label(self.form_frame, text="该任务无需额外参数。").grid(row=0, column=0, sticky="w")
+            ttk.Label(self.form_frame, text="该任务不需要额外参数。").grid(row=0, column=0, sticky="w")
             return
 
         for row_idx, field_item in enumerate(definition.fields):
             label = field_item.label + (" *" if field_item.required else "")
-            ttk.Label(self.form_frame, text=label).grid(row=row_idx * 2, column=0, sticky="w", padx=(0, 8), pady=(0, 2))
+            ttk.Label(self.form_frame, text=label).grid(
+                row=row_idx * 2,
+                column=0,
+                sticky="w",
+                padx=(0, 8),
+                pady=(0, 2),
+            )
             widget_container = ttk.Frame(self.form_frame)
             widget_container.grid(row=row_idx * 2, column=1, sticky="ew")
             widget_container.grid_columnconfigure(0, weight=1)
@@ -242,13 +291,12 @@ class AntiGlareWorkbench(ttk.Frame):
                 ttk.Checkbutton(widget_container, variable=variable).grid(row=0, column=0, sticky="w")
             elif field_item.kind == "choice":
                 variable = tk.StringVar(value=str(defaults[field_item.key]))
-                combo = ttk.Combobox(
+                ttk.Combobox(
                     widget_container,
                     textvariable=variable,
                     values=field_item.options,
                     state="readonly",
-                )
-                combo.grid(row=0, column=0, sticky="ew")
+                ).grid(row=0, column=0, sticky="ew")
             else:
                 variable = tk.StringVar(value=str(defaults[field_item.key]))
                 ttk.Entry(widget_container, textvariable=variable).grid(row=0, column=0, sticky="ew")
@@ -286,12 +334,11 @@ class AntiGlareWorkbench(ttk.Frame):
             self.command_preview_var.set("")
             return
         try:
-            values = self._collect_field_values()
             cmd = build_subprocess_command(
                 python_executable=self.python_var.get(),
                 task_key=task_key,
-                values=values,
-                workflow_config=self.workflow_var.get(),
+                values=self._collect_field_values(),
+                workflow_config=str(self._resolved_workflow_path()),
                 log_level=self.log_level_var.get(),
             )
             self.command_preview_var.set(subprocess.list2cmdline(cmd))
@@ -309,18 +356,22 @@ class AntiGlareWorkbench(ttk.Frame):
             return
 
         try:
-            values = self._collect_field_values()
-            command = build_subprocess_command(
+            workflow_path = self._resolved_workflow_path()
+            if not workflow_path.exists():
+                raise ValidationError(f"工作流配置不存在: {workflow_path}")
+            preview_command = build_subprocess_command(
                 python_executable=self.python_var.get(),
                 task_key=task_key,
-                values=values,
-                workflow_config=self.workflow_var.get(),
+                values=self._collect_field_values(),
+                workflow_config=str(workflow_path),
                 log_level=self.log_level_var.get(),
             )
         except ValidationError as exc:
             messagebox.showerror("参数错误", str(exc))
             self.status_var.set(f"参数错误: {exc}")
             return
+
+        command = self._execution_command(preview_command)
 
         self._append_log("system", f"启动任务: {TASK_DEFINITIONS[task_key].title}")
         self._append_log("system", f"命令: {subprocess.list2cmdline(command)}")
@@ -352,24 +403,33 @@ class AntiGlareWorkbench(ttk.Frame):
         self.process_done_announced = False
         self.reader_threads = []
         if self.active_process.stdout is not None:
-            thread = threading.Thread(
+            stdout_thread = threading.Thread(
                 target=self._stream_pipe,
                 args=(self.active_process.stdout, "stdout"),
                 daemon=True,
             )
-            thread.start()
-            self.reader_threads.append(thread)
+            stdout_thread.start()
+            self.reader_threads.append(stdout_thread)
         if self.active_process.stderr is not None:
-            thread = threading.Thread(
+            stderr_thread = threading.Thread(
                 target=self._stream_pipe,
                 args=(self.active_process.stderr, "stderr"),
                 daemon=True,
             )
-            thread.start()
-            self.reader_threads.append(thread)
+            stderr_thread.start()
+            self.reader_threads.append(stderr_thread)
 
         self._set_running_state(True)
         self.status_var.set("运行中...")
+
+    def _execution_command(self, preview_command: list[str]) -> list[str]:
+        if len(preview_command) >= 4 and preview_command[1:3] == ["-m", "anti_glare.cli"]:
+            return [
+                preview_command[0],
+                str((self.project_root / "main.py").resolve()),
+                *preview_command[3:],
+            ]
+        return preview_command
 
     def _stop_task(self) -> None:
         if self.active_process is None or self.active_process.poll() is not None:
@@ -387,9 +447,7 @@ class AntiGlareWorkbench(ttk.Frame):
 
     def _force_kill_if_alive(self) -> None:
         process = self.active_process
-        if process is None:
-            return
-        if process.poll() is None:
+        if process is not None and process.poll() is None:
             self._append_log("system", "任务未在超时内退出，执行强制结束。")
             try:
                 process.kill()
@@ -400,9 +458,8 @@ class AntiGlareWorkbench(ttk.Frame):
         try:
             for raw_line in iter(pipe.readline, ""):
                 line = raw_line.rstrip("\r\n")
-                if not line:
-                    continue
-                self.event_queue.put(("log", (stream_name, line)))
+                if line:
+                    self.event_queue.put(("log", (stream_name, line)))
         finally:
             try:
                 pipe.close()
@@ -439,11 +496,10 @@ class AntiGlareWorkbench(ttk.Frame):
         tag = "stdout"
         if stream_name == "stderr":
             tag = "stderr"
-        if stream_name == "system":
+        elif stream_name == "system":
             tag = "system"
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        formatted = f"[{timestamp}] {text}\n"
 
+        formatted = f"[{datetime.now().strftime('%H:%M:%S')}] {text}\n"
         self.log_text.configure(state=tk.NORMAL)
         self.log_text.insert(tk.END, formatted, tag)
         self.log_text.see(tk.END)
@@ -455,18 +511,12 @@ class AntiGlareWorkbench(ttk.Frame):
         self.log_text.configure(state=tk.DISABLED)
 
     def _set_running_state(self, running: bool) -> None:
-        if running:
-            self.run_button.configure(state=tk.DISABLED)
-            self.stop_button.configure(state=tk.NORMAL)
-        else:
-            self.run_button.configure(state=tk.NORMAL)
-            self.stop_button.configure(state=tk.DISABLED)
+        self.run_button.configure(state=tk.DISABLED if running else tk.NORMAL)
+        self.stop_button.configure(state=tk.NORMAL if running else tk.DISABLED)
 
     def _choose_python(self) -> None:
-        selected = filedialog.askopenfilename(
-            title="选择 Python 解释器",
-            initialdir=str(Path(self.python_var.get()).parent) if self.python_var.get() else str(self.project_root),
-        )
+        initial_dir = str(Path(self.python_var.get()).parent) if self.python_var.get() else str(self.project_root)
+        selected = filedialog.askopenfilename(title="选择 Python 解释器", initialdir=initial_dir)
         if selected:
             self.python_var.set(selected)
 
@@ -477,13 +527,11 @@ class AntiGlareWorkbench(ttk.Frame):
             filetypes=(("YAML", "*.yaml *.yml"), ("All files", "*.*")),
         )
         if selected:
-            self.workflow_var.set(selected)
+            self.workflow_var.set(str(Path(selected).resolve()))
 
     def _choose_path_field(self, key: str, mode: str | None) -> None:
-        current_value = ""
         variable = self.field_vars.get(key)
-        if variable is not None:
-            current_value = str(variable.get())
+        current_value = "" if variable is None else str(variable.get())
         initial_dir = str(Path(current_value).parent) if current_value else str(self.project_root)
 
         if mode == "directory":
@@ -520,16 +568,27 @@ class AntiGlareWorkbench(ttk.Frame):
         self.master.destroy()
 
 
+def _report_tk_exception(_exc_type: type[BaseException], exc_value: BaseException, exc_tb: Any) -> None:
+    details = "".join(traceback.format_exception(type(exc_value), exc_value, exc_tb))
+    print(details, file=sys.stderr)
+    try:
+        messagebox.showerror("GUI 错误", f"{exc_value}\n\n详细信息已输出到控制台。")
+    except tk.TclError:
+        pass
+
+
 def launch_gui(
     default_workflow_config: str | Path = DEFAULT_WORKFLOW_CONFIG,
     default_log_level: str = DEFAULT_LOG_LEVEL,
 ) -> None:
     root = tk.Tk()
+    root.report_callback_exception = _report_tk_exception
     app = AntiGlareWorkbench(
         master=root,
         default_workflow_config=str(default_workflow_config),
         default_log_level=default_log_level,
     )
+    root._anti_glare_app = app  # type: ignore[attr-defined]
     app.pack(fill=tk.BOTH, expand=True)
     root.mainloop()
 
