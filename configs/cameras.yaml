@@ -3,27 +3,32 @@ devices:
     preferred_name: 2M
     backend: dshow
     bind_mode: manual_confirm
-    saved_index: 0
+    saved_index: 4
   face_right:
     preferred_name: 2M
     backend: dshow
     bind_mode: manual_confirm
-    saved_index: 3
+    saved_index: 2
   light_left:
     preferred_name: XC-CAMERA
     backend: dshow
     bind_mode: manual_confirm
-    saved_index: 2
+    saved_index: 1
   light_right:
     preferred_name: XC-CAMERA
     backend: dshow
     bind_mode: manual_confirm
-    saved_index: 1
+    saved_index: 3
 capture:
   width: 1280
   height: 720
   fps: 30
   mjpeg: true
   buffer_size: 1
+  auto_exposure: false
+  control_apply_attempts: 2
+  control_warmup_frames: 1
+  control_settle_ms: 60
+  control_verify_tolerance: 0.75
   reconnect_interval_s: 0.5
   reconnect_max_interval_s: 3.0

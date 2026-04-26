@@ -59,7 +59,9 @@ class CameraSource(FrameSource):
             )
 
     def _try_open_capture(self) -> cv2.VideoCapture | None:
-        cap = open_capture(self.index, self.backend, self.capture_cfg)
+        capture_cfg = dict(self.capture_cfg)
+        capture_cfg["_camera_label"] = self.role
+        cap = open_capture(self.index, self.backend, capture_cfg)
         if cap.isOpened():
             return cap
         cap.release()

@@ -1,11 +1,21 @@
 detector:
   kind: "eye"
-  method: "face_assisted"
+  method: "yunet_eyes"
   min_confidence: 0.62
+  yunet_model_path: "models/face_detection_yunet_2023mar.onnx"
+  yunet_score_threshold: 0.60
+  yunet_nms_threshold: 0.30
+  yunet_top_k: 5000
   clahe: true
   clahe_clip_limit: 2.0
   clahe_grid_size: 8
   blur_ksize: 5
+  pupil_region_height_ratio: 0.82
+  pupil_horizontal_pad_ratio: 0.38
+  pupil_upper_pad_ratio: 0.70
+  pupil_lower_pad_ratio: 0.55
+  pupil_refine_alpha: 0.82
+  pupil_max_shift_ratio: 0.45
   disagreement_threshold_px: 12
   disagreement_ratio: 0.08
   eye_band_top_ratio: 0.24

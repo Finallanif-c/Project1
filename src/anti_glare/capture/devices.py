@@ -4,10 +4,12 @@ import json
 import logging
 import platform
 import subprocess
+import time
 from dataclasses import dataclass
 from typing import Any
 
 import cv2
+import numpy as np
 
 LOGGER = logging.getLogger(__name__)
 
@@ -25,6 +27,120 @@ class CameraProbe:
     backend: str
     width: int
     height: int
+
+
+def _capture_label(index: int, backend: str, capture_cfg: dict[str, Any]) -> str:
+    label = capture_cfg.get("_camera_label")
+    if label:
+        return f"{label} (index={index}, backend={backend})"
+    return f"index={index}, backend={backend}"
+
+
+def _safe_set(cap: cv2.VideoCapture, prop_id: int, value: float) -> bool:
+    try:
+        return bool(cap.set(prop_id, float(value)))
+    except Exception:
+        return False
+
+
+def _safe_get(cap: cv2.VideoCapture, prop_id: int) -> float | None:
+    try:
+        value = float(cap.get(prop_id))
+    except Exception:
+        return None
+    if np.isnan(value) or np.isinf(value):  # type: ignore[name-defined]
+        return None
+    return value
+
+
+def _supports_prop(prop_name: str) -> bool:
+    return hasattr(cv2, prop_name)
+
+
+def _manual_controls_requested(capture_cfg: dict[str, Any]) -> bool:
+    return any(key in capture_cfg for key in ("exposure", "gain", "backlight", "backlight_contrast"))
+
+
+def _auto_exposure_target(backend: str, capture_cfg: dict[str, Any]) -> float | None:
+    if not _supports_prop("CAP_PROP_AUTO_EXPOSURE"):
+        return None
+    if "auto_exposure" in capture_cfg:
+        enabled = bool(capture_cfg["auto_exposure"])
+    elif _manual_controls_requested(capture_cfg):
+        enabled = False
+    else:
+        return None
+
+    if enabled:
+        return float(capture_cfg.get("auto_exposure_auto_value", 0.75))
+    if backend.lower() in {"dshow", "msmf", "any"}:
+        return float(capture_cfg.get("auto_exposure_manual_value", 0.25))
+    return float(capture_cfg.get("auto_exposure_manual_value", 0.25))
+
+
+def _control_targets(backend: str, capture_cfg: dict[str, Any]) -> list[tuple[str, int, float]]:
+    targets: list[tuple[str, int, float]] = []
+    auto_exposure_value = _auto_exposure_target(backend, capture_cfg)
+    if auto_exposure_value is not None and _supports_prop("CAP_PROP_AUTO_EXPOSURE"):
+        targets.append(("auto_exposure", cv2.CAP_PROP_AUTO_EXPOSURE, auto_exposure_value))
+    if "exposure" in capture_cfg and _supports_prop("CAP_PROP_EXPOSURE"):
+        targets.append(("exposure", cv2.CAP_PROP_EXPOSURE, float(capture_cfg["exposure"])))
+    if "gain" in capture_cfg and _supports_prop("CAP_PROP_GAIN"):
+        targets.append(("gain", cv2.CAP_PROP_GAIN, float(capture_cfg["gain"])))
+    backlight_value = None
+    if "backlight" in capture_cfg:
+        backlight_value = capture_cfg["backlight"]
+    elif "backlight_contrast" in capture_cfg:
+        backlight_value = capture_cfg["backlight_contrast"]
+    if backlight_value is not None and _supports_prop("CAP_PROP_BACKLIGHT"):
+        targets.append(("backlight", cv2.CAP_PROP_BACKLIGHT, float(backlight_value)))
+    return targets
+
+
+def _apply_controls(cap: cv2.VideoCapture, index: int, backend: str, capture_cfg: dict[str, Any], phase: str) -> None:
+    targets = _control_targets(backend, capture_cfg)
+    if not targets:
+        return
+    attempts = max(1, int(capture_cfg.get("control_apply_attempts", 2)))
+    settle_ms = max(0.0, float(capture_cfg.get("control_settle_ms", 60.0)))
+    label = _capture_label(index, backend, capture_cfg)
+    for attempt in range(attempts):
+        for name, prop_id, value in targets:
+            ok = _safe_set(cap, prop_id, value)
+            if not ok:
+                LOGGER.debug("Failed to set %s=%s for %s during %s attempt %s.", name, value, label, phase, attempt + 1)
+        if attempt + 1 < attempts and settle_ms > 0.0:
+            time.sleep(settle_ms / 1000.0)
+
+
+def _warmup_capture(cap: cv2.VideoCapture, capture_cfg: dict[str, Any]) -> None:
+    frames = max(0, int(capture_cfg.get("control_warmup_frames", 1 if _manual_controls_requested(capture_cfg) else 0)))
+    for _ in range(frames):
+        try:
+            cap.read()
+        except Exception:
+            break
+
+
+def _verify_controls(cap: cv2.VideoCapture, index: int, backend: str, capture_cfg: dict[str, Any]) -> None:
+    targets = _control_targets(backend, capture_cfg)
+    if not targets:
+        return
+    tolerance = max(0.0, float(capture_cfg.get("control_verify_tolerance", 0.75)))
+    label = _capture_label(index, backend, capture_cfg)
+    for name, prop_id, expected in targets:
+        actual = _safe_get(cap, prop_id)
+        if actual is None:
+            LOGGER.warning("Camera control verification unavailable for %s: %s could not be read back.", label, name)
+            continue
+        if abs(actual - expected) > tolerance:
+            LOGGER.warning(
+                "Camera control mismatch for %s: %s requested=%s actual=%s. Driver may be ignoring the setting.",
+                label,
+                name,
+                expected,
+                actual,
+            )
 
 
 def backend_id_from_name(name: str | None) -> int:
@@ -51,18 +167,10 @@ def open_capture(index: int, backend: str, capture_cfg: dict[str, Any] | None = 
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     if "buffer_size" in capture_cfg and hasattr(cv2, "CAP_PROP_BUFFERSIZE"):
         cap.set(cv2.CAP_PROP_BUFFERSIZE, float(capture_cfg["buffer_size"]))
-    for prop_name, prop_id in [("exposure", cv2.CAP_PROP_EXPOSURE), ("gain", cv2.CAP_PROP_GAIN)]:
-        if prop_name in capture_cfg:
-            cap.set(prop_id, float(capture_cfg[prop_name]))
-
-    if hasattr(cv2, "CAP_PROP_BACKLIGHT"):
-        backlight_value = None
-        if "backlight" in capture_cfg:
-            backlight_value = capture_cfg["backlight"]
-        elif "backlight_contrast" in capture_cfg:
-            backlight_value = capture_cfg["backlight_contrast"]
-        if backlight_value is not None:
-            cap.set(cv2.CAP_PROP_BACKLIGHT, float(backlight_value))
+    _apply_controls(cap, index, backend, capture_cfg, phase="initial")
+    _warmup_capture(cap, capture_cfg)
+    _apply_controls(cap, index, backend, capture_cfg, phase="post_warmup")
+    _verify_controls(cap, index, backend, capture_cfg)
     return cap
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -129,6 +130,133 @@ def _detect_face_bbox(gray: np.ndarray, cfg: dict[str, Any]) -> tuple[int, int, 
         int(round(y * scale_back)),
         int(round(w * scale_back)),
         int(round(h * scale_back)),
+    )
+
+
+def _resolve_model_path(path_value: Any) -> Path:
+    path = Path(str(path_value))
+    return path if path.is_absolute() else (Path.cwd() / path)
+
+
+def _yunet_model_path(cfg: dict[str, Any]) -> Path:
+    return _resolve_model_path(
+        cfg.get("yunet_model_path", cfg.get("model_path", "models/face_detection_yunet_2023mar.onnx"))
+    )
+
+
+def _load_yunet_detector(image_size: tuple[int, int], cfg: dict[str, Any]) -> tuple[Any | None, str | None]:
+    create_fn = getattr(cv2, "FaceDetectorYN_create", None)
+    if create_fn is None:
+        face_detector_cls = getattr(cv2, "FaceDetectorYN", None)
+        create_fn = getattr(face_detector_cls, "create", None) if face_detector_cls is not None else None
+    if create_fn is None:
+        return None, "opencv_yunet_api_unavailable"
+
+    model_path = _yunet_model_path(cfg)
+    if not model_path.exists():
+        return None, f"yunet_model_missing:{model_path}"
+
+    score_threshold = float(cfg.get("yunet_score_threshold", cfg.get("score_threshold", 0.60)))
+    nms_threshold = float(cfg.get("yunet_nms_threshold", cfg.get("nms_threshold", 0.30)))
+    top_k = int(cfg.get("yunet_top_k", cfg.get("top_k", 5000)))
+    backend_id = int(cfg.get("yunet_backend_id", cfg.get("backend_id", 0)))
+    target_id = int(cfg.get("yunet_target_id", cfg.get("target_id", 0)))
+
+    cache = _thread_cache("yunet_detector_cache")
+    key = (str(model_path), score_threshold, nms_threshold, top_k, backend_id, target_id)
+    detector = cache.get(key)
+    if detector is None:
+        width, height = image_size
+        try:
+            detector = create_fn(
+                str(model_path),
+                "",
+                (width, height),
+                score_threshold,
+                nms_threshold,
+                top_k,
+                backend_id,
+                target_id,
+            )
+        except TypeError:
+            detector = create_fn(str(model_path), "", (width, height), score_threshold, nms_threshold, top_k)
+        cache[key] = detector
+    detector.setInputSize(tuple(int(v) for v in image_size))
+    return detector, None
+
+
+def _detect_yunet_faces(image: np.ndarray, cfg: dict[str, Any]) -> tuple[np.ndarray, str | None]:
+    bgr = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR) if image.ndim == 2 else image
+    height, width = bgr.shape[:2]
+    if width <= 0 or height <= 0:
+        return np.empty((0, 15), dtype=np.float32), "empty_roi"
+
+    detector, reason = _load_yunet_detector((width, height), cfg)
+    if detector is None:
+        return np.empty((0, 15), dtype=np.float32), reason
+
+    try:
+        _, faces = detector.detect(bgr)
+    except cv2.error as exc:
+        return np.empty((0, 15), dtype=np.float32), f"yunet_detect_error:{exc}"
+
+    if faces is None or len(faces) == 0:
+        return np.empty((0, 15), dtype=np.float32), "no_yunet_face"
+    return np.asarray(faces, dtype=np.float64), None
+
+
+def _choose_yunet_face(faces: np.ndarray, image_shape: tuple[int, int]) -> np.ndarray | None:
+    if len(faces) == 0:
+        return None
+    height, width = image_shape
+    image_center = np.array([width * 0.5, height * 0.45], dtype=np.float64)
+
+    def score(row: np.ndarray) -> float:
+        x, y, w, h = [float(v) for v in row[:4]]
+        face_score = float(row[14]) if len(row) > 14 else 1.0
+        center = np.array([x + 0.5 * w, y + 0.45 * h], dtype=np.float64)
+        distance = float(np.linalg.norm(center - image_center))
+        return face_score * max(1.0, w * h) - 0.35 * distance * distance
+
+    return max(faces, key=score)
+
+
+def _detect_yunet_eyes(image: np.ndarray, cfg: dict[str, Any]) -> DetectionResult | None:
+    faces, reason = _detect_yunet_faces(image, cfg)
+    if len(faces) == 0:
+        return None
+    row = _choose_yunet_face(faces, image.shape[:2])
+    if row is None or len(row) < 8:
+        return None
+
+    x, y, w, h = [float(v) for v in row[:4]]
+    raw_eye_a = np.asarray(row[4:6], dtype=np.float64)
+    raw_eye_b = np.asarray(row[6:8], dtype=np.float64)
+    if not np.all(np.isfinite(raw_eye_a)) or not np.all(np.isfinite(raw_eye_b)):
+        return None
+
+    eyes = sorted([raw_eye_a, raw_eye_b], key=lambda point: float(point[0]))
+    left_eye = np.asarray(eyes[0], dtype=np.float64)
+    right_eye = np.asarray(eyes[1], dtype=np.float64)
+    point = 0.5 * (left_eye + right_eye)
+    confidence = float(row[14]) if len(row) > 14 else 0.75
+    confidence = min(1.0, max(0.0, confidence))
+    landmarks = np.asarray(row[4:14], dtype=np.float64).reshape(-1, 2) if len(row) >= 14 else np.vstack([left_eye, right_eye])
+    return DetectionResult(
+        True,
+        point,
+        confidence,
+        "yunet_eyes",
+        {
+            "face_bbox": (int(round(x)), int(round(y)), int(round(w)), int(round(h))),
+            "left_eye_point": left_eye.tolist(),
+            "right_eye_point": right_eye.tolist(),
+            "direct_point": point.tolist(),
+            "landmarks": landmarks.tolist(),
+            "yunet_score": confidence,
+            "selected_source": "yunet_eyes",
+        },
+        reason,
     )
 
 
@@ -271,6 +399,61 @@ def _region_dark_eye_point(gray: np.ndarray, region: tuple[int, int, int, int], 
     peak_score = float(np.max(score[component_mask]))
     confidence = min(1.0, 0.35 + 0.45 * peak_score + 0.2 * min(1.0, area / 0.2))
     return point, confidence
+
+
+def _eye_region_from_corners(
+    corners: np.ndarray,
+    image_shape: tuple[int, int],
+    cfg: dict[str, Any],
+) -> tuple[int, int, int, int] | None:
+    corners = np.asarray(corners, dtype=np.float64).reshape(-1, 2)
+    if corners.shape[0] < 2:
+        return None
+    x_min = float(np.min(corners[:, 0]))
+    x_max = float(np.max(corners[:, 0]))
+    center = np.mean(corners, axis=0)
+    eye_width = max(4.0, float(x_max - x_min))
+    horizontal_pad = max(0.05, float(cfg.get("pupil_horizontal_pad_ratio", 0.38)))
+    upper_ratio = max(0.2, float(cfg.get("pupil_upper_pad_ratio", 0.7)))
+    lower_ratio = max(0.2, float(cfg.get("pupil_lower_pad_ratio", 0.55)))
+    eye_height = max(6.0, eye_width * float(cfg.get("pupil_region_height_ratio", 0.82)))
+
+    left = int(round(x_min - horizontal_pad * eye_width))
+    right = int(round(x_max + horizontal_pad * eye_width))
+    top = int(round(center[1] - upper_ratio * eye_height))
+    bottom = int(round(center[1] + lower_ratio * eye_height))
+    return _clip_region((left, top, right - left, bottom - top), image_shape)
+
+
+def _refine_pupil_from_corners(
+    gray: np.ndarray,
+    corners: np.ndarray,
+    cfg: dict[str, Any],
+) -> tuple[np.ndarray, float, tuple[int, int, int, int] | None, np.ndarray, np.ndarray] | None:
+    corners = np.asarray(corners, dtype=np.float64).reshape(-1, 2)
+    if corners.shape[0] < 2:
+        return None
+    coarse_point = np.mean(corners, axis=0)
+    region = _eye_region_from_corners(corners, gray.shape[:2], cfg)
+    if region is None:
+        return coarse_point, 0.35, None, coarse_point, coarse_point
+
+    refined = _region_dark_eye_point(gray, region, cfg)
+    if refined is None:
+        return coarse_point, 0.42, region, coarse_point, coarse_point
+
+    refined_point, refined_confidence = refined
+    eye_width = max(4.0, float(np.max(corners[:, 0]) - np.min(corners[:, 0])))
+    max_shift = max(3.0, eye_width * float(cfg.get("pupil_max_shift_ratio", 0.45)))
+    delta = refined_point - coarse_point
+    delta_norm = float(np.linalg.norm(delta))
+    if delta_norm > max_shift and delta_norm > 1e-9:
+        refined_point = coarse_point + delta / delta_norm * max_shift
+
+    refine_alpha = min(max(float(cfg.get("pupil_refine_alpha", 0.82)), 0.0), 1.0)
+    point = coarse_point * (1.0 - refine_alpha) + refined_point * refine_alpha
+    confidence = min(0.96, 0.3 + 0.7 * refined_confidence)
+    return point, confidence, region, coarse_point, refined_point
 
 
 def _estimate_eye_from_face(gray: np.ndarray, face_bbox: tuple[int, int, int, int], cfg: dict[str, Any]) -> DetectionResult:
@@ -441,9 +624,35 @@ def _translate_debug(debug: dict[str, Any], offset: tuple[int, int]) -> None:
         debug["eye_boxes"] = [_translate_box(tuple(int(v) for v in box), offset) for box in debug["eye_boxes"]]
     if "eye_regions" in debug:
         debug["eye_regions"] = [_translate_box(tuple(int(v) for v in box), offset) for box in debug["eye_regions"]]
-    for key in ("face_point", "direct_point", "left_eye_point", "right_eye_point"):
+    for key in ("left_eye_region", "right_eye_region"):
+        if key in debug and debug[key] is not None:
+            debug[key] = list(_translate_box(tuple(int(v) for v in debug[key]), offset))
+    if "landmarks" in debug:
+        debug["landmarks"] = [
+            [float(point[0]) + offset[0], float(point[1]) + offset[1]]
+            for point in debug["landmarks"]
+        ]
+    for key in (
+        "face_point",
+        "direct_point",
+        "left_eye_point",
+        "right_eye_point",
+        "nose_point",
+        "left_pupil_point",
+        "right_pupil_point",
+        "left_pupil_coarse_point",
+        "right_pupil_coarse_point",
+        "left_pupil_refined_point",
+        "right_pupil_refined_point",
+    ):
         if key in debug and isinstance(debug[key], (list, tuple)) and len(debug[key]) == 2:
             debug[key] = [float(debug[key][0]) + offset[0], float(debug[key][1]) + offset[1]]
+    for key in ("left_eye_corners", "right_eye_corners"):
+        if key in debug and isinstance(debug[key], list):
+            debug[key] = [
+                [float(point[0]) + offset[0], float(point[1]) + offset[1]]
+                for point in debug[key]
+            ]
 
 
 def _point_face_cost(point: np.ndarray, face_bbox: tuple[int, int, int, int], cfg: dict[str, Any]) -> float:
@@ -456,7 +665,7 @@ def _point_face_cost(point: np.ndarray, face_bbox: tuple[int, int, int, int], cf
 
 
 def detect_eye_center(image: np.ndarray, detector_cfg: dict[str, Any]) -> DetectionResult:
-    method = str(detector_cfg.get("method", "face_assisted")).lower()
+    method = str(detector_cfg.get("method", "yunet_eyes")).lower()
     cropped, offset = _crop_roi(image, detector_cfg)
     gray = _prepare_gray(cropped, detector_cfg)
     if gray.size == 0:
@@ -465,6 +674,13 @@ def detect_eye_center(image: np.ndarray, detector_cfg: dict[str, Any]) -> Detect
         result = _detect_darkest_blob(gray, (0, 0), method, detector_cfg)
     elif method in {"darkest_point", "min_intensity"}:
         result = _detect_darkest_point(gray, (0, 0), method, detector_cfg)
+    elif method in {"yunet", "yunet_eyes", "opencv_yunet", "opencv_yunet_eyes"}:
+        result = _detect_yunet_eyes(cropped, detector_cfg)
+        if result is None:
+            result = _detect_face_assisted_legacy(gray, detector_cfg)
+            result.debug["selected_source"] = "legacy_fallback"
+            result.debug["fallback_reason"] = "yunet_unavailable_or_face_missing"
+            result.reason = result.reason or "yunet_fallback"
     else:
         result = _detect_face_assisted(gray, detector_cfg)
     if result.success and result.point is not None:
@@ -474,6 +690,17 @@ def detect_eye_center(image: np.ndarray, detector_cfg: dict[str, Any]) -> Detect
 
 
 def _detect_face_assisted(gray: np.ndarray, cfg: dict[str, Any]) -> DetectionResult:
+    yunet_detection = _detect_yunet_eyes(gray, cfg)
+    if yunet_detection is not None:
+        return yunet_detection
+    legacy = _detect_face_assisted_legacy(gray, cfg)
+    legacy.debug["selected_source"] = legacy.debug.get("selected_source", "legacy_fallback")
+    legacy.debug["fallback_reason"] = "yunet_unavailable_or_face_missing"
+    legacy.reason = legacy.reason or "yunet_fallback"
+    return legacy
+
+
+def _detect_face_assisted_legacy(gray: np.ndarray, cfg: dict[str, Any]) -> DetectionResult:
     face_bbox = _detect_face_bbox(gray, cfg)
     face_detection = _estimate_eye_from_face(gray, face_bbox, cfg) if face_bbox is not None else None
     direct_detection = _detect_eyes_with_cascade(gray, face_bbox, cfg)

@@ -192,6 +192,7 @@ def build_parser() -> argparse.ArgumentParser:
     quick_board_parser.add_argument("--session")
     quick_board_parser.add_argument("--duration", type=float)
     quick_board_parser.add_argument("--exposure", type=float)
+    quick_board_parser.add_argument("--backlight", type=float)
     quick_board_parser.add_argument("--gain", type=float)
 
     quick_unified_parser = subparsers.add_parser("quick-record-unified", help="Simple workflow: capture one synchronized four-camera image of a fixed black line.")
@@ -201,6 +202,8 @@ def build_parser() -> argparse.ArgumentParser:
     quick_unified_parser.add_argument("--duration", type=float)
     quick_unified_parser.add_argument("--face-exposure", type=float)
     quick_unified_parser.add_argument("--light-exposure", type=float)
+    quick_unified_parser.add_argument("--face-backlight", type=float)
+    quick_unified_parser.add_argument("--light-backlight", type=float)
     quick_unified_parser.add_argument("--face-gain", type=float)
     quick_unified_parser.add_argument("--light-gain", type=float)
 
@@ -391,6 +394,7 @@ def main() -> None:
             session_name=args.session,
             duration_s=args.duration,
             exposure=args.exposure,
+            backlight=args.backlight,
             gain=args.gain,
         )
         return
@@ -402,6 +406,8 @@ def main() -> None:
             duration_s=args.duration,
             face_exposure=args.face_exposure,
             light_exposure=args.light_exposure,
+            face_backlight=args.face_backlight,
+            light_backlight=args.light_backlight,
             face_gain=args.face_gain,
             light_gain=args.light_gain,
         )

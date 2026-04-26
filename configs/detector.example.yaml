@@ -1,54 +1,45 @@
 detector:
-  kind: ""
-  method: "clahe_multi"
+  # `kind`：检测目标类型，灯光检测时建议保持为 `light`。
+  kind: "light"
+  # `method`：灯光检测方法，当前统一为全局阈值+轮廓扩展。
+  method: "global_threshold"
+  # `min_confidence`：低于这个置信度的结果会直接判为无效。
   min_confidence: 0.45
 
-  # Pre-processing
-  clahe: true
-  clahe_clip_limit: 2.0
-  clahe_grid_size: 8
+  # `blur_ksize`：阈值计算前的高斯模糊核大小，0 表示关闭。
   blur_ksize: 0
-  downscale: 1.0
-
-  # Crop away the top/bottom watermark-like bands before detection.
+  # `downscale`：灯光检测使用的降采样比例，0.25 表示 1/4 分辨率。
+  downscale: 0.25
+  # `crop_margin_ratio`：上下裁剪比例，用于去掉边缘水印、黑边和无效带。
   crop_margin_ratio: 0.05
-
-  # Sensitive ROI for oncoming headlights.
+  # `roi`：手动指定检测区域 `[x, y, w, h]`，为空表示使用整幅裁剪后图像。
   roi: null
-  roi_horizon_ratio: 0.5
-  roi_top_expand_ratio: 0.1
-  roi_left_ratio: 0.0
-  roi_right_ratio: 0.6
 
-  # Dual thresholds: outside ROI stricter, inside ROI more sensitive.
-  base_threshold: 240
-  sensitive_threshold: 210
+  # `threshold_update_interval`：每隔多少帧重新计算一次全局阈值。
+  threshold_update_interval: 10
+  # `threshold_k`：高阈值公式 `mean + k * std` 中的 `k`。
+  threshold_k: 2.0
+  # `threshold_min`：高阈值下限，防止暗场时阈值过低。
+  threshold_min: 180.0
+  # `threshold_max`：高阈值上限，防止阈值超出有效范围。
+  threshold_max: 255.0
 
-  # Contour filtering
+  # `expand_k`：低阈值公式 `mean + k * std` 中的 `k`，用于扩展轮廓。
+  expand_k: 0.6
+  # `expand_min`：低阈值下限，防止轮廓扩展到过多背景。
+  expand_min: 150.0
+  # `expand_max`：低阈值上限，防止扩展阈值过高。
+  expand_max: 245.0
+  # `expand_padding`：围绕高阈值轮廓继续搜索时的边缘留白像素数。
+  expand_padding: 6
+  # `expand_connect_kernel`：判定低阈值区域与种子轮廓相连时使用的连接核大小。
+  expand_connect_kernel: 3
+
+  # `min_area`：扩展后轮廓允许的最小面积，单位为原图像素。
   min_area: 30
+  # `max_area`：扩展后轮廓允许的最大面积，单位为原图像素。
   max_area: 5000
-  min_aspect_ratio: 0.2
-  max_aspect_ratio: 6.0
-  min_fill_ratio: 0.0
-
-  # Morphology: close only, keep small distant light targets.
-  morph_kernel: 3
-  morph_iterations: 1
-
+  # `max_candidates`：最多保留多少个亮点候选。
   max_candidates: 6
-  confidence_scale: 55
-
-  # Optional values used by other methods.
-  # method=threshold:
-  # threshold: 220
-  #
-  # method=max_response:
-  # centroid_radius: 5
-  # local_background: 0
-  #
-  # method=blob:
-  # min_threshold: 150
-  # max_threshold: 255
-  # threshold_step: 5
-  # filter_by_circularity: false
-  # min_circularity: 0.4
+  # `confidence_scale`：把内部得分归一化到 0~1 置信度时的缩放因子。
+  confidence_scale: 48

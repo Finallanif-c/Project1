@@ -414,6 +414,7 @@ def quick_record_board(workflow_config_path: str | Path, side: str,
                        session_name: str | None = None,
                        duration_s: float | None = None,
                        exposure: float | None = None,
+                       backlight: float | None = None,
                        gain: float | None = None) -> Path:
     cfg = load_simple_workflow_config(workflow_config_path)
     normalized_side = _require_side(side)
@@ -426,7 +427,13 @@ def quick_record_board(workflow_config_path: str | Path, side: str,
     if gain is None:
         default_gain = gain_defaults.get(normalized_side)
         gain = None if default_gain is None else float(default_gain)
-    camera_cfg = _apply_side_capture_override(camera_cfg, normalized_side, exposure=exposure, gain=gain)
+    camera_cfg = _apply_side_capture_override(
+        camera_cfg,
+        normalized_side,
+        exposure=exposure,
+        gain=gain,
+        backlight=backlight,
+    )
 
     session_dir = _board_root(cfg, normalized_side) / (session_name or _now_tag())
     timeout_s = _resolve_optional_timeout(
@@ -456,6 +463,7 @@ def quick_record_board(workflow_config_path: str | Path, side: str,
         "timeout_s": timeout_s,
         "pattern": pattern,
         "exposure": exposure,
+        "backlight": backlight,
         "gain": gain,
         **capture_info,
     }
@@ -469,6 +477,8 @@ def quick_record_unified(workflow_config_path: str | Path, label: str,
                          duration_s: float | None = None,
                          face_exposure: float | None = None,
                          light_exposure: float | None = None,
+                         face_backlight: float | None = None,
+                         light_backlight: float | None = None,
                          face_gain: float | None = None,
                          light_gain: float | None = None) -> Path:
     cfg = load_simple_workflow_config(workflow_config_path)
@@ -492,6 +502,8 @@ def quick_record_unified(workflow_config_path: str | Path, label: str,
         camera_cfg,
         face_exposure=face_exposure,
         light_exposure=light_exposure,
+        face_backlight=face_backlight,
+        light_backlight=light_backlight,
         face_gain=face_gain,
         light_gain=light_gain,
     )
@@ -524,6 +536,8 @@ def quick_record_unified(workflow_config_path: str | Path, label: str,
         "timeout_s": timeout_s,
         "face_exposure": face_exposure,
         "light_exposure": light_exposure,
+        "face_backlight": face_backlight,
+        "light_backlight": light_backlight,
         "face_gain": face_gain,
         "light_gain": light_gain,
         **capture_info,

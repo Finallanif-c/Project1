@@ -37,12 +37,22 @@ def _load_transform(yaml_path: str | Path, key: str) -> Transform:
 def _default_face_detector() -> dict[str, Any]:
     return {
         "kind": "eye",
-        "method": "face_assisted",
+        "method": "yunet_eyes",
         "min_confidence": 0.62,
+        "yunet_model_path": "models/face_detection_yunet_2023mar.onnx",
+        "yunet_score_threshold": 0.60,
+        "yunet_nms_threshold": 0.30,
+        "yunet_top_k": 5000,
         "clahe": True,
         "clahe_clip_limit": 2.0,
         "clahe_grid_size": 8,
         "blur_ksize": 5,
+        "pupil_region_height_ratio": 0.82,
+        "pupil_horizontal_pad_ratio": 0.38,
+        "pupil_upper_pad_ratio": 0.70,
+        "pupil_lower_pad_ratio": 0.55,
+        "pupil_refine_alpha": 0.82,
+        "pupil_max_shift_ratio": 0.45,
         "disagreement_threshold_px": 12.0,
         "disagreement_ratio": 0.08,
         "eye_band_top_ratio": 0.24,
@@ -73,32 +83,25 @@ def _default_face_detector() -> dict[str, Any]:
 def _default_light_detector() -> dict[str, Any]:
     return {
         "kind": "light",
-        "method": "clahe_multi",
+        "method": "global_threshold",
         "min_confidence": 0.45,
-        "clahe": True,
-        "clahe_clip_limit": 2.0,
-        "clahe_grid_size": 8,
+        "median_blur_ksize": 3,
         "blur_ksize": 0,
-        "downscale": 1.0,
+        "downscale": 0.25,
         "crop_margin_ratio": 0.05,
-        "roi_horizon_ratio": 0.5,
-        "roi_top_expand_ratio": 0.1,
-        "roi_left_ratio": 0.0,
-        "roi_right_ratio": 0.6,
-        "base_threshold": 240,
-        "sensitive_threshold": 210,
-        "contrast_kernel": 33,
-        "min_peak_delta": 6.0,
-        "min_peak_to_mean_ratio": 1.05,
+        "threshold_update_interval": 10,
+        "threshold_k": 2.0,
+        "threshold_min": 180.0,
+        "threshold_max": 255.0,
+        "expand_k": 1.0,
+        "expand_min": 150.0,
+        "expand_max": 245.0,
+        "expand_padding": 6,
+        "expand_connect_kernel": 3,
         "min_area": 5,
         "max_area": 5000,
-        "min_aspect_ratio": 0.2,
-        "max_aspect_ratio": 6.0,
-        "min_fill_ratio": 0.0,
-        "morph_kernel": 3,
-        "morph_iterations": 1,
         "max_candidates": 6,
-        "confidence_scale": 55,
+        "confidence_scale": 48,
     }
 
 
@@ -201,8 +204,8 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
 
                 det_face_left = _failed_detection("camera_missing", method="eye")
                 det_face_right = _failed_detection("camera_missing", method="eye")
-                det_light_left = _failed_detection("camera_missing", method=str(detector_light.get("method", "clahe_multi")))
-                det_light_right = _failed_detection("camera_missing", method=str(detector_light.get("method", "clahe_multi")))
+                det_light_left = _failed_detection("camera_missing", method=str(detector_light.get("method", "global_threshold")))
+                det_light_right = _failed_detection("camera_missing", method=str(detector_light.get("method", "global_threshold")))
 
                 if face_packets_ready and frame_face_left is not None and frame_face_right is not None:
                     future_face_left = executor.submit(detect_target, frame_face_left, detector_face, "eye")
@@ -210,8 +213,12 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
                     det_face_left = future_face_left.result()
                     det_face_right = future_face_right.result()
                 if light_packets_ready and frame_light_left is not None and frame_light_right is not None:
-                    future_light_left = executor.submit(detect_target, frame_light_left, detector_light, "bright_spot")
-                    future_light_right = executor.submit(detect_target, frame_light_right, detector_light, "bright_spot")
+                    detector_light_left = dict(detector_light)
+                    detector_light_left["state_key"] = "runtime_light_left"
+                    detector_light_right = dict(detector_light)
+                    detector_light_right["state_key"] = "runtime_light_right"
+                    future_light_left = executor.submit(detect_target, frame_light_left, detector_light_left, "bright_spot")
+                    future_light_right = executor.submit(detect_target, frame_light_right, detector_light_right, "bright_spot")
                     det_light_left = future_light_left.result()
                     det_light_right = future_light_right.result()
 

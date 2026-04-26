@@ -56,6 +56,7 @@ TASK_DEFINITIONS: dict[str, TaskDefinition] = {
             TaskField("session", "会话名", help_text="可选；为空则自动生成时间戳。"),
             TaskField("duration", "超时秒数", kind="float", help_text="可选；为空表示不限制。"),
             TaskField("exposure", "曝光", kind="float", help_text="可选。"),
+            TaskField("backlight", "背光补偿", kind="float", help_text="可选。"),
             TaskField("gain", "增益", kind="float", help_text="可选。"),
         ),
     ),
@@ -70,6 +71,8 @@ TASK_DEFINITIONS: dict[str, TaskDefinition] = {
             TaskField("duration", "超时秒数", kind="float", help_text="可选。"),
             TaskField("face_exposure", "face 曝光", kind="float", help_text="可选。"),
             TaskField("light_exposure", "light 曝光", kind="float", help_text="可选。"),
+            TaskField("face_backlight", "face 背光补偿", kind="float", help_text="可选。"),
+            TaskField("light_backlight", "light 背光补偿", kind="float", help_text="可选。"),
             TaskField("face_gain", "face 增益", kind="float", help_text="可选。"),
             TaskField("light_gain", "light 增益", kind="float", help_text="可选。"),
         ),
@@ -209,6 +212,7 @@ class _TaskArgumentBuilder:
         _append_optional_text(args, values, "session", "--session")
         _append_optional_float(args, values, "duration", "--duration")
         _append_optional_float(args, values, "exposure", "--exposure")
+        _append_optional_float(args, values, "backlight", "--backlight")
         _append_optional_float(args, values, "gain", "--gain")
         return args
 
@@ -220,6 +224,8 @@ class _TaskArgumentBuilder:
         _append_optional_float(args, values, "duration", "--duration")
         _append_optional_float(args, values, "face_exposure", "--face-exposure")
         _append_optional_float(args, values, "light_exposure", "--light-exposure")
+        _append_optional_float(args, values, "face_backlight", "--face-backlight")
+        _append_optional_float(args, values, "light_backlight", "--light-backlight")
         _append_optional_float(args, values, "face_gain", "--face-gain")
         _append_optional_float(args, values, "light_gain", "--light-gain")
         return args

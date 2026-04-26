@@ -1,4 +1,4 @@
 numpy>=1.24
-opencv-python>=4.8
+opencv-contrib-python
 PyYAML>=6.0
 scipy>=1.11

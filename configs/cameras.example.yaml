@@ -25,8 +25,13 @@ capture:
   height: 720
   fps: 30
   mjpeg: true
+  auto_exposure: false
   exposure: -6
   gain: 0
   buffer_size: 1
+  control_apply_attempts: 2
+  control_warmup_frames: 1
+  control_settle_ms: 60
+  control_verify_tolerance: 0.75
   reconnect_interval_s: 0.5
   reconnect_max_interval_s: 3.0

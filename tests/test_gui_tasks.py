@@ -22,6 +22,7 @@ class GuiTaskBuilderTests(unittest.TestCase):
                 "session": "session_a",
                 "duration": "8.5",
                 "exposure": "-6",
+                "backlight": "3",
                 "gain": "4",
             },
         )
@@ -39,8 +40,47 @@ class GuiTaskBuilderTests(unittest.TestCase):
                 "8.5",
                 "--exposure",
                 "-6",
+                "--backlight",
+                "3",
                 "--gain",
                 "4",
+            ],
+        )
+
+    def test_quick_record_unified_includes_face_and_light_backlight(self) -> None:
+        args = build_cli_args(
+            task_key="quick_record_unified",
+            workflow_config="configs/simple_workflow.yaml",
+            values={
+                "label": "line_a",
+                "face_exposure": "-6",
+                "light_exposure": "-8",
+                "face_backlight": "2",
+                "light_backlight": "3",
+                "face_gain": "1",
+                "light_gain": "2",
+            },
+        )
+        self.assertEqual(
+            args,
+            [
+                "quick-record-unified",
+                "--workflow-config",
+                "configs/simple_workflow.yaml",
+                "--label",
+                "line_a",
+                "--face-exposure",
+                "-6",
+                "--light-exposure",
+                "-8",
+                "--face-backlight",
+                "2",
+                "--light-backlight",
+                "3",
+                "--face-gain",
+                "1",
+                "--light-gain",
+                "2",
             ],
         )
 

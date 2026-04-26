@@ -30,10 +30,9 @@ SIDE_ROLES = {
 LIGHT_DEBUG_STAGE_ORDER: tuple[tuple[str, str], ...] = (
     ("input", "input"),
     ("gray", "gray"),
-    ("response", "response"),
-    ("roi_mask", "roi_mask"),
-    ("binary_threshold", "binary_threshold"),
-    ("binary_morph", "binary_morph"),
+    ("binary_seed", "binary_seed"),
+    ("binary_expand", "binary_expand"),
+    ("binary_final", "binary_final"),
 )
 
 
@@ -105,11 +104,7 @@ def _apply_test_capture_override(
 
 def _to_debug_canvas(stage_key: str, stage_image: np.ndarray, role: str, meta: dict[str, Any]) -> np.ndarray:
     if stage_image.ndim == 2:
-        if stage_key == "response":
-            response_norm = cv2.normalize(stage_image, None, alpha=0, beta=255, norm_type=cv2.NORM_MINMAX)
-            view = cv2.applyColorMap(response_norm.astype(np.uint8), cv2.COLORMAP_JET)
-        else:
-            view = cv2.cvtColor(stage_image, cv2.COLOR_GRAY2BGR)
+        view = cv2.cvtColor(stage_image, cv2.COLOR_GRAY2BGR)
     else:
         view = stage_image.copy()
 
@@ -119,18 +114,27 @@ def _to_debug_canvas(stage_key: str, stage_image: np.ndarray, role: str, meta: d
 
     lines = [f"{role}: {stage_key}"]
     threshold = meta.get("threshold")
-    if threshold is not None and stage_key in {"binary_threshold", "binary_morph", "response"}:
-        lines.append(f"threshold={float(threshold):.1f}")
-    base_threshold = meta.get("base_threshold")
-    sensitive_threshold = meta.get("sensitive_threshold")
-    if stage_key in {"response", "binary_threshold", "binary_morph"}:
-        if base_threshold is not None:
-            lines.append(f"base={float(base_threshold):.1f}")
-        if sensitive_threshold is not None:
-            lines.append(f"roi={float(sensitive_threshold):.1f}")
+    expand_threshold = meta.get("expand_threshold")
+    if threshold is not None and stage_key in {"binary_seed", "binary_expand", "binary_final"}:
+        lines.append(f"high={float(threshold):.1f}")
+    if expand_threshold is not None and stage_key in {"binary_expand", "binary_final"}:
+        lines.append(f"low={float(expand_threshold):.1f}")
+    threshold_mean = meta.get("threshold_mean")
+    threshold_std = meta.get("threshold_std")
+    threshold_std_sqrt = meta.get("threshold_std_sqrt")
+    if threshold_mean is not None and stage_key in {"gray", "binary_seed", "binary_expand", "binary_final"}:
+        lines.append(f"mean={float(threshold_mean):.1f}")
+    if threshold_std is not None and stage_key in {"gray", "binary_seed", "binary_expand", "binary_final"}:
+        lines.append(f"std={float(threshold_std):.1f}")
+    if threshold_std_sqrt is not None and stage_key in {"gray", "binary_seed", "binary_expand", "binary_final"}:
+        lines.append(f"sqrt_std={float(threshold_std_sqrt):.2f}")
     response_mode = meta.get("response_mode")
-    if response_mode is not None and stage_key in {"response", "binary_threshold", "binary_morph", "roi_mask"}:
+    if response_mode is not None:
         lines.append(f"mode={response_mode}")
+    frame_index = meta.get("frame_index")
+    update_interval = meta.get("threshold_update_interval")
+    if frame_index is not None and update_interval is not None:
+        lines.append(f"frame={int(frame_index)} / every {int(update_interval)}")
 
     y = 26
     for line in lines:
@@ -239,8 +243,12 @@ def run_side_local_test(
                     continue
 
                 if normalized_side == "light":
-                    left_candidates_future = executor.submit(detect_bright_spots_debug, left_packet.image, detector_cfg)
-                    right_candidates_future = executor.submit(detect_bright_spots_debug, right_packet.image, detector_cfg)
+                    detector_cfg_left = dict(detector_cfg)
+                    detector_cfg_left["state_key"] = f"{roles[0]}_debug"
+                    detector_cfg_right = dict(detector_cfg)
+                    detector_cfg_right["state_key"] = f"{roles[1]}_debug"
+                    left_candidates_future = executor.submit(detect_bright_spots_debug, left_packet.image, detector_cfg_left)
+                    right_candidates_future = executor.submit(detect_bright_spots_debug, right_packet.image, detector_cfg_right)
                     left_candidates, left_debug = left_candidates_future.result()
                     right_candidates, right_debug = right_candidates_future.result()
                     _show_light_debug_windows(roles[0], left_debug, debug_windows)
