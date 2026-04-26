@@ -15,6 +15,9 @@ _LEGACY_METHOD_ALIASES = {
     "clahe_multi": "global_threshold",
     "multi_threshold": "global_threshold",
     "lights": "global_threshold",
+    "glare": "global_threshold",
+    "strong_glare": "global_threshold",
+    "strong_light": "global_threshold",
     "threshold": "global_threshold",
     "max_response": "global_threshold",
     "brightest": "global_threshold",
@@ -106,6 +109,24 @@ def _restore_point(point: np.ndarray, offset: tuple[int, int], scale_back: float
     return point * scale_back + np.asarray(offset, dtype=np.float64)
 
 
+def _hist_percentile(gray: np.ndarray, percentile: float) -> float:
+    percentile = min(100.0, max(0.0, float(percentile)))
+    hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).reshape(-1)
+    target = max(1.0, float(gray.size) * percentile / 100.0)
+    cumulative = np.cumsum(hist)
+    index = int(np.searchsorted(cumulative, target, side="left"))
+    return float(min(255, max(0, index)))
+
+
+def _local_response(gray: np.ndarray, cfg: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+    kernel_size = _odd_kernel_size(cfg.get("local_background_ksize", 41), minimum=3)
+    if kernel_size >= min(gray.shape[:2]) and min(gray.shape[:2]) > 3:
+        kernel_size = _odd_kernel_size(max(3, min(gray.shape[:2]) - 2), minimum=3)
+    background = cv2.GaussianBlur(gray, (kernel_size, kernel_size), 0)
+    response = cv2.subtract(gray, background)
+    return response, background
+
+
 def _state_key(gray_shape: tuple[int, int], cfg: dict[str, Any]) -> tuple[Any, ...]:
     return (
         str(cfg.get("state_key", "shared_light_stream")),
@@ -115,6 +136,9 @@ def _state_key(gray_shape: tuple[int, int], cfg: dict[str, Any]) -> tuple[Any, .
         float(cfg.get("threshold_k", 1.3)),
         float(cfg.get("expand_k", 0.6)),
         int(cfg.get("median_blur_ksize", 0)),
+        float(cfg.get("seed_percentile", -1.0)),
+        float(cfg.get("seed_percentile_margin", 2.0)),
+        bool(cfg.get("use_local_contrast", False)),
         int(cfg.get("threshold_update_interval", 10)),
     )
 
@@ -128,6 +152,8 @@ def _thresholds_from_state(gray: np.ndarray, cfg: dict[str, Any]) -> dict[str, f
     threshold_max = float(cfg.get("threshold_max", 255.0))
     expand_min = float(cfg.get("expand_min", 150.0))
     expand_max = float(cfg.get("expand_max", 245.0))
+    seed_percentile = cfg.get("seed_percentile")
+    seed_percentile_margin = float(cfg.get("seed_percentile_margin", 2.0))
 
     with _THRESHOLD_STATE_LOCK:
         state = _THRESHOLD_STATE.setdefault(key, {"frame_index": 0, "threshold": None, "expand_threshold": None})
@@ -138,16 +164,23 @@ def _thresholds_from_state(gray: np.ndarray, cfg: dict[str, Any]) -> dict[str, f
             or (state["frame_index"] - 1) % update_interval == 0
         )
         if recompute:
-            mean_value = float(np.mean(gray))
-            std_value = float(np.std(gray))
+            mean_arr, std_arr = cv2.meanStdDev(gray)
+            mean_value = float(mean_arr[0][0])
+            std_value = float(std_arr[0][0])
             std_sqrt = float(np.sqrt(max(std_value, 0.0)))
-            threshold = np.clip(mean_value + threshold_k * std_sqrt, threshold_min, threshold_max)
+            adaptive_threshold = mean_value + threshold_k * std_sqrt
+            percentile_value = None
+            if seed_percentile is not None:
+                percentile_value = _hist_percentile(gray, float(seed_percentile))
+                adaptive_threshold = max(adaptive_threshold, percentile_value - seed_percentile_margin)
+            threshold = np.clip(adaptive_threshold, threshold_min, min(threshold_max, 254.0))
             expand_threshold = np.clip(mean_value + expand_k * std_sqrt, expand_min, expand_max)
             if expand_threshold > threshold:
                 expand_threshold = threshold
             state["mean"] = mean_value
             state["std"] = std_value
             state["std_sqrt"] = std_sqrt
+            state["percentile_value"] = percentile_value
             state["threshold"] = float(threshold)
             state["expand_threshold"] = float(expand_threshold)
 
@@ -161,6 +194,7 @@ def _thresholds_from_state(gray: np.ndarray, cfg: dict[str, Any]) -> dict[str, f
             "expand_threshold": float(state.get("expand_threshold", 0.0)),
             "threshold_k": float(threshold_k),
             "expand_k": float(expand_k),
+            "percentile_value": float(state["percentile_value"]) if state.get("percentile_value") is not None else -1.0,
         }
 
 
@@ -175,19 +209,17 @@ def _local_contour_mask(contour: np.ndarray, width: int, height: int, x0: int, y
 
 def _expand_contour(
     contour: np.ndarray,
-    gray: np.ndarray,
-    expand_threshold: float,
+    support_binary: np.ndarray,
     cfg: dict[str, Any],
 ) -> tuple[np.ndarray, np.ndarray]:
     x, y, w, h = cv2.boundingRect(contour)
     padding = max(1, int(cfg.get("expand_padding", 6)))
     x0 = max(0, x - padding)
     y0 = max(0, y - padding)
-    x1 = min(gray.shape[1], x + w + padding)
-    y1 = min(gray.shape[0], y + h + padding)
+    x1 = min(support_binary.shape[1], x + w + padding)
+    y1 = min(support_binary.shape[0], y + h + padding)
 
-    local_gray = gray[y0:y1, x0:x1]
-    _, low_mask = cv2.threshold(local_gray, int(round(expand_threshold)), 255, cv2.THRESH_BINARY)
+    low_mask = support_binary[y0:y1, x0:x1]
     seed_mask = _local_contour_mask(contour, x1 - x0, y1 - y0, x0, y0)
 
     connect_kernel = max(1, int(cfg.get("expand_connect_kernel", 3)))
@@ -251,9 +283,34 @@ def _detect_global_threshold(
     thresholds = _thresholds_from_state(gray, cfg)
     high_threshold = thresholds["threshold"]
     low_threshold = thresholds["expand_threshold"]
+    use_local_contrast = bool(cfg.get("use_local_contrast", False))
+    min_seed_contrast = max(0.0, float(cfg.get("min_local_contrast", 8.0)))
+    min_expand_contrast = max(0.0, float(cfg.get("min_expand_local_contrast", 2.0)))
 
-    _, seed_binary = cv2.threshold(gray, int(round(high_threshold)), 255, cv2.THRESH_BINARY)
-    _, expand_binary = cv2.threshold(gray, int(round(low_threshold)), 255, cv2.THRESH_BINARY)
+    _, intensity_seed = cv2.threshold(gray, int(round(high_threshold)), 255, cv2.THRESH_BINARY)
+    _, intensity_expand = cv2.threshold(gray, int(round(low_threshold)), 255, cv2.THRESH_BINARY)
+    if use_local_contrast:
+        response, background = _local_response(gray, cfg)
+        _, contrast_seed = cv2.threshold(response, int(round(min_seed_contrast)), 255, cv2.THRESH_BINARY)
+        _, contrast_expand = cv2.threshold(response, int(round(min_expand_contrast)), 255, cv2.THRESH_BINARY)
+        seed_binary = cv2.bitwise_and(intensity_seed, contrast_seed)
+        expand_binary = cv2.bitwise_and(intensity_expand, contrast_expand)
+    else:
+        response = np.zeros_like(gray)
+        background = np.zeros_like(gray)
+        contrast_seed = np.full_like(gray, 255)
+        seed_binary = intensity_seed
+        expand_binary = intensity_expand
+
+    open_kernel_size = max(0, int(cfg.get("seed_open_kernel", 0)))
+    if open_kernel_size > 1:
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_odd_kernel_size(open_kernel_size),) * 2)
+        seed_binary = cv2.morphologyEx(seed_binary, cv2.MORPH_OPEN, kernel)
+    close_kernel_size = max(0, int(cfg.get("seed_close_kernel", 3)))
+    if close_kernel_size > 1:
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_odd_kernel_size(close_kernel_size),) * 2)
+        seed_binary = cv2.morphologyEx(seed_binary, cv2.MORPH_CLOSE, kernel)
+
     contours, _ = cv2.findContours(seed_binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
     final_mask = np.zeros_like(seed_binary)
@@ -264,7 +321,7 @@ def _detect_global_threshold(
 
     candidates: list[tuple[float, DetectionResult]] = []
     for contour in contours:
-        expanded_contour, expanded_mask = _expand_contour(contour, gray, low_threshold, cfg)
+        expanded_contour, _expanded_mask = _expand_contour(contour, expand_binary, cfg)
         expanded_area = float(cv2.contourArea(expanded_contour)) * scale_back * scale_back
         if expanded_area < min_area or expanded_area > max_area:
             continue
@@ -280,9 +337,20 @@ def _detect_global_threshold(
             continue
 
         values = patch[local_mask]
+        response_values = response[y0:y1, x0:x1][local_mask]
+        peak_contrast = float(np.max(response_values)) if response_values.size else 0.0
+        mean_contrast = float(np.mean(response_values)) if response_values.size else 0.0
+        if use_local_contrast and peak_contrast < min_seed_contrast:
+            continue
+
         yy, xx = np.indices(patch.shape, dtype=np.float64)
         weights = np.zeros_like(patch, dtype=np.float64)
-        weights[local_mask] = np.maximum(patch[local_mask].astype(np.float64) - low_threshold, 1.0)
+        intensity_weight = np.maximum(patch[local_mask].astype(np.float64) - low_threshold, 1.0)
+        if use_local_contrast:
+            contrast_weight = np.maximum(response_values.astype(np.float64), 1.0)
+            weights[local_mask] = intensity_weight * contrast_weight
+        else:
+            weights[local_mask] = intensity_weight
         weight_sum = float(np.sum(weights))
         if weight_sum <= 1e-9:
             moments = cv2.moments(expanded_contour)
@@ -297,7 +365,13 @@ def _detect_global_threshold(
         point = _restore_point(np.array([center_x, center_y], dtype=np.float64), offset, scale_back)
         peak_intensity = float(np.max(values)) / 255.0
         mean_intensity = float(np.mean(values)) / 255.0
-        score = peak_intensity * 28.0 + mean_intensity * 18.0 + min(18.0, np.sqrt(max(expanded_area, 1.0)) * 0.9)
+        contrast_score = min(22.0, peak_contrast * 0.9) + min(10.0, mean_contrast * 0.7) if use_local_contrast else 0.0
+        score = (
+            peak_intensity * 26.0
+            + mean_intensity * 12.0
+            + contrast_score
+            + min(16.0, np.sqrt(max(expanded_area, 1.0)) * 0.75)
+        )
         confidence = min(1.0, score / confidence_scale)
 
         contour_points = np.round(
@@ -323,6 +397,8 @@ def _detect_global_threshold(
                 "low_threshold": low_threshold,
                 "mean_intensity": mean_intensity,
                 "peak_intensity": peak_intensity,
+                "mean_local_contrast": mean_contrast / 255.0,
+                "peak_local_contrast": peak_contrast / 255.0,
                 "score": score,
                 "frame_index": int(thresholds["frame_index"]),
             },
@@ -330,6 +406,11 @@ def _detect_global_threshold(
         candidates.append((score, detection))
 
     if debug_payload is not None:
+        if use_local_contrast:
+            debug_payload["stages"]["local_background"] = _stage_copy(background)
+            debug_payload["stages"]["local_response"] = _stage_copy(response)
+            debug_payload["stages"]["binary_contrast"] = _stage_copy(contrast_seed)
+        debug_payload["stages"]["binary_intensity_seed"] = _stage_copy(intensity_seed)
         debug_payload["stages"]["binary_seed"] = _stage_copy(seed_binary)
         debug_payload["stages"]["binary_expand"] = _stage_copy(expand_binary)
         debug_payload["stages"]["binary_final"] = _stage_copy(final_mask)
@@ -342,9 +423,13 @@ def _detect_global_threshold(
                 "threshold_std_sqrt": float(thresholds["std_sqrt"]),
                 "threshold_k": float(thresholds["threshold_k"]),
                 "expand_k": float(thresholds["expand_k"]),
+                "seed_percentile_value": float(thresholds["percentile_value"]),
+                "use_local_contrast": bool(use_local_contrast),
+                "min_local_contrast": float(min_seed_contrast),
+                "min_expand_local_contrast": float(min_expand_contrast),
                 "frame_index": int(thresholds["frame_index"]),
                 "threshold_update_interval": int(thresholds["update_interval"]),
-                "response_mode": "global_threshold_expand_contour",
+                "response_mode": "local_contrast_glare_detector" if use_local_contrast else "global_threshold_expand_contour",
             }
         )
 
@@ -358,6 +443,7 @@ def _detect_global_threshold(
                 debug={
                     "high_threshold": float(high_threshold),
                     "low_threshold": float(low_threshold),
+                    "min_local_contrast": float(min_seed_contrast),
                     "frame_index": int(thresholds["frame_index"]),
                 },
                 reason="no_contour_after_area_filter",
@@ -455,6 +541,23 @@ def draw_detections(image: np.ndarray, detections: list[DetectionResult], label:
             for eye_box in detection.debug.get("eye_boxes", []):
                 x, y, w, h = [int(v) for v in eye_box]
                 cv2.rectangle(canvas, (x, y), (x + w, y + h), (255, 0, 255), 1)
+            for eye_key, eye_label, eye_color in (
+                ("left_eye_point", "L", (255, 0, 255)),
+                ("right_eye_point", "R", (0, 255, 255)),
+            ):
+                eye_point_value = detection.debug.get(eye_key)
+                if isinstance(eye_point_value, (list, tuple, np.ndarray)) and len(eye_point_value) == 2:
+                    eye_point = tuple(np.round(np.asarray(eye_point_value, dtype=np.float64)).astype(int))
+                    cv2.circle(canvas, eye_point, 5, eye_color, -1)
+                    cv2.putText(
+                        canvas,
+                        eye_label,
+                        (eye_point[0] + 7, eye_point[1] + 4),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.45,
+                        eye_color,
+                        1,
+                    )
             point = tuple(np.round(detection.point).astype(int))
             center_color = (0, 0, 255) if contour_points else color
             cv2.circle(canvas, point, 6, center_color, -1)

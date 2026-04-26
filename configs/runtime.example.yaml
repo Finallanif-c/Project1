@@ -52,10 +52,17 @@ detectors:
     threshold_update_interval: 10
     threshold_k: 1.3
     threshold_min: 180.0
-    threshold_max: 255.0
+    threshold_max: 254.0
+    seed_percentile: 99.7
+    seed_percentile_margin: 2.0
     expand_k: 0.6
     expand_min: 150.0
     expand_max: 245.0
+    use_local_contrast: false
+    local_background_ksize: 41
+    min_local_contrast: 8.0
+    min_expand_local_contrast: 2.0
+    seed_close_kernel: 3
     expand_padding: 6
     expand_connect_kernel: 3
     min_area: 5

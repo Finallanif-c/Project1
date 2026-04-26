@@ -945,6 +945,7 @@ def quick_run_live(
     light_exposure: float | None = None,
     face_backlight: float | None = None,
     light_backlight: float | None = None,
+    display_override: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     paths = resolve_workflow_runtime_paths(workflow_config_path)
     _ensure_existing_paths(
@@ -963,6 +964,9 @@ def quick_run_live(
             light_backlight=light_backlight,
         )
     runtime_cfg = load_yaml(paths["runtime_config"])
+    if display_override:
+        runtime_cfg = copy.deepcopy(runtime_cfg)
+        runtime_cfg["display_override"] = {**runtime_cfg.get("display_override", {}), **display_override}
     sources = open_sources_from_camera_config(camera_cfg)
     run_tracking_pipeline(
         sources=sources,
@@ -973,6 +977,31 @@ def quick_run_live(
         runtime_cfg=runtime_cfg,
     )
     return {key: str(value) for key, value in paths.items()}
+
+
+def quick_run_live_test(
+    workflow_config_path: str | Path,
+    screen_zoom: float = 2.0,
+    face_exposure: float | None = None,
+    light_exposure: float | None = None,
+    face_backlight: float | None = None,
+    light_backlight: float | None = None,
+) -> dict[str, str]:
+    zoom = max(0.05, float(screen_zoom))
+    return quick_run_live(
+        workflow_config_path=workflow_config_path,
+        face_exposure=face_exposure,
+        light_exposure=light_exposure,
+        face_backlight=face_backlight,
+        light_backlight=light_backlight,
+        display_override={
+            "debug_visualization": True,
+            "test_screen_centered": True,
+            "test_screen_zoom": zoom,
+            "screen_adjustment_enabled": True,
+            "screen_adjustment_step_m": 0.005,
+        },
+    )
 
 
 def quick_demo_recording(workflow_config_path: str | Path, video_dir: str | Path) -> dict[str, str]:

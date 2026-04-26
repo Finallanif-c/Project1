@@ -120,7 +120,7 @@ TASK_DEFINITIONS: dict[str, TaskDefinition] = {
         key="quick_test_side",
         title="单侧实时测试",
         group="运行与调试",
-        summary="在单侧局部坐标系验证检测与三角化。",
+        summary="验证单侧检测与三角化；若已有统一标定则显示统一坐标。",
         fields=(
             TaskField("side", "侧别", required=True, kind="choice", default="face", options=("face", "light")),
             TaskField("output", "输出NPZ", kind="path", path_mode="save_file", help_text="可选。"),
@@ -134,6 +134,19 @@ TASK_DEFINITIONS: dict[str, TaskDefinition] = {
         group="运行与调试",
         summary="运行完整实时链路。",
         fields=(
+            TaskField("face_exposure", "Face Exposure", kind="float", help_text="可选。"),
+            TaskField("light_exposure", "Light Exposure", kind="float", help_text="可选。"),
+            TaskField("face_backlight", "Face Backlight", kind="float", help_text="可选。"),
+            TaskField("light_backlight", "Light Backlight", kind="float", help_text="可选。"),
+        ),
+    ),
+    "quick_run_live_test": TaskDefinition(
+        key="quick_run_live_test",
+        title="实时遮挡测试",
+        group="运行与调试",
+        summary="运行实时链路，支持在测试中平移屏幕坐标并保存。",
+        fields=(
+            TaskField("screen_zoom", "屏幕放大倍数", kind="float", default=2.0, help_text="围绕屏幕中心放大遮挡坐标。"),
             TaskField("face_exposure", "Face Exposure", kind="float", help_text="可选。"),
             TaskField("light_exposure", "Light Exposure", kind="float", help_text="可选。"),
             TaskField("face_backlight", "Face Backlight", kind="float", help_text="可选。"),
@@ -302,6 +315,22 @@ class _TaskArgumentBuilder:
     @staticmethod
     def quick_run_live(values: Mapping[str, Any], workflow_config: str) -> list[str]:
         args = ["quick-run-live", "--workflow-config", workflow_config]
+        _append_optional_float(args, values, "face_exposure", "--face-exposure")
+        _append_optional_float(args, values, "light_exposure", "--light-exposure")
+        _append_optional_float(args, values, "face_backlight", "--face-backlight")
+        _append_optional_float(args, values, "light_backlight", "--light-backlight")
+        return args
+
+    @staticmethod
+    def quick_run_live_test(values: Mapping[str, Any], workflow_config: str) -> list[str]:
+        screen_zoom = _required_float(values, "screen_zoom")
+        args = [
+            "quick-run-live-test",
+            "--workflow-config",
+            workflow_config,
+            "--screen-zoom",
+            _format_float(screen_zoom),
+        ]
         _append_optional_float(args, values, "face_exposure", "--face-exposure")
         _append_optional_float(args, values, "light_exposure", "--light-exposure")
         _append_optional_float(args, values, "face_backlight", "--face-backlight")

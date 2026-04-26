@@ -14,7 +14,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from anti_glare.detection.bright_spot import detect_bright_spot, detect_bright_spots, detect_bright_spots_debug
-from anti_glare.detection.eye_center import detect_eye_center
+from anti_glare.detection.eye_center import detect_eye_center, eye_points_array_from_detection
 
 
 def _nearest_distance(point: np.ndarray, detections: list[np.ndarray]) -> float:
@@ -34,10 +34,15 @@ class DetectionAlgorithmTests(unittest.TestCase):
             "threshold_update_interval": 10,
             "threshold_k": 1.3,
             "threshold_min": 120.0,
-            "threshold_max": 255.0,
+            "threshold_max": 254.0,
             "expand_k": 0.6,
             "expand_min": 90.0,
             "expand_max": 245.0,
+            "use_local_contrast": False,
+            "local_background_ksize": 31,
+            "min_local_contrast": 6.0,
+            "min_expand_local_contrast": 1.0,
+            "seed_close_kernel": 3,
             "expand_padding": 6,
             "expand_connect_kernel": 3,
             "min_area": 30,
@@ -120,6 +125,10 @@ class DetectionAlgorithmTests(unittest.TestCase):
         self.assertEqual(detection.debug.get("selected_source"), "yunet_eyes")
         self.assertEqual(detection.debug.get("left_eye_point"), [120.0, 108.0])
         self.assertEqual(detection.debug.get("right_eye_point"), [200.0, 110.0])
+        eye_points = eye_points_array_from_detection(detection)
+        self.assertEqual(eye_points.shape, (2, 2))
+        self.assertTrue(np.allclose(eye_points[0], [120.0, 108.0]))
+        self.assertTrue(np.allclose(eye_points[1], [200.0, 110.0]))
 
     def test_multi_light_detection_returns_multiple_points(self) -> None:
         image = np.zeros((240, 360, 3), dtype=np.uint8)
@@ -184,6 +193,31 @@ class DetectionAlgorithmTests(unittest.TestCase):
         self.assertGreaterEqual(len(points), 2)
         for target in targets:
             self.assertLess(_nearest_distance(target, points), 14.0)
+
+    def test_local_contrast_detects_small_glare_on_bright_background(self) -> None:
+        image = np.full((220, 320, 3), 228, dtype=np.uint8)
+        cv2.circle(image, (145, 108), 7, (255, 255, 255), thickness=-1)
+        image = cv2.GaussianBlur(image, (5, 5), 0.8)
+
+        cfg = self._light_cfg(
+            "small_glare_bright_room",
+            crop_margin_ratio=0.0,
+            downscale=0.5,
+            threshold_min=210.0,
+            threshold_k=1.0,
+            expand_k=0.3,
+            use_local_contrast=True,
+            min_local_contrast=5.0,
+            min_area=8,
+            max_area=700,
+        )
+        detection = detect_bright_spot(image, cfg)
+
+        self.assertTrue(detection.success)
+        self.assertIsNotNone(detection.point)
+        assert detection.point is not None
+        self.assertLess(np.linalg.norm(detection.point - np.array([145.0, 108.0])), 10.0)
+        self.assertGreater(float(detection.debug.get("peak_local_contrast", 0.0)), 0.0)
 
     def test_local_contrast_avoids_false_positive_on_uniform_bright_background(self) -> None:
         image = np.full((180, 260, 3), 232, dtype=np.uint8)

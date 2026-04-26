@@ -127,6 +127,7 @@ def _verify_controls(cap: cv2.VideoCapture, index: int, backend: str, capture_cf
     if not targets:
         return
     tolerance = max(0.0, float(capture_cfg.get("control_verify_tolerance", 0.75)))
+    warn_on_auto_exposure_mismatch = bool(capture_cfg.get("warn_on_auto_exposure_mismatch", False))
     label = _capture_label(index, backend, capture_cfg)
     for name, prop_id, expected in targets:
         actual = _safe_get(cap, prop_id)
@@ -134,6 +135,15 @@ def _verify_controls(cap: cv2.VideoCapture, index: int, backend: str, capture_cf
             LOGGER.warning("Camera control verification unavailable for %s: %s could not be read back.", label, name)
             continue
         if abs(actual - expected) > tolerance:
+            if name == "auto_exposure" and not warn_on_auto_exposure_mismatch:
+                LOGGER.debug(
+                    "Camera auto_exposure readback mismatch for %s: requested=%s actual=%s. "
+                    "Continuing because many drivers expose this control unreliably.",
+                    label,
+                    expected,
+                    actual,
+                )
+                continue
             LOGGER.warning(
                 "Camera control mismatch for %s: %s requested=%s actual=%s. Driver may be ignoring the setting.",
                 label,

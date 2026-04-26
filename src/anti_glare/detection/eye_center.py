@@ -10,6 +10,7 @@ import numpy as np
 from anti_glare.types import DetectionResult
 
 _THREAD_LOCAL = threading.local()
+EYE_POINT_KEYS = ("left_eye_point", "right_eye_point")
 
 
 def _thread_cache(name: str) -> dict[tuple[Any, ...], Any]:
@@ -18,6 +19,32 @@ def _thread_cache(name: str) -> dict[tuple[Any, ...], Any]:
         cache = {}
         setattr(_THREAD_LOCAL, name, cache)
     return cache
+
+
+def _point_from_debug(value: Any) -> np.ndarray | None:
+    if not isinstance(value, (list, tuple, np.ndarray)):
+        return None
+    point = np.asarray(value, dtype=np.float64).reshape(-1)
+    if point.shape[0] != 2 or not np.all(np.isfinite(point)):
+        return None
+    return point
+
+
+def eye_points_from_detection(detection: DetectionResult) -> dict[str, np.ndarray]:
+    points: dict[str, np.ndarray] = {}
+    for key in EYE_POINT_KEYS:
+        point = _point_from_debug(detection.debug.get(key))
+        if point is not None:
+            points[key] = point
+    return points
+
+
+def eye_points_array_from_detection(detection: DetectionResult) -> np.ndarray:
+    points = eye_points_from_detection(detection)
+    return np.asarray(
+        [points.get(key, np.full(2, np.nan, dtype=np.float64)) for key in EYE_POINT_KEYS],
+        dtype=np.float64,
+    )
 
 
 def _crop_roi(image: np.ndarray, cfg: dict[str, Any]) -> tuple[np.ndarray, tuple[int, int]]:

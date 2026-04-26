@@ -14,7 +14,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from anti_glare.pipelines.side_test import quick_test_side
+from anti_glare.pipelines.side_test import _load_unified_transform_for_side, quick_test_side
 
 
 def _save_yaml(path: Path, data: dict) -> None:
@@ -31,6 +31,79 @@ def _new_workspace_temp_dir() -> Path:
 
 
 class QuickTestSideConfigLoadingTests(unittest.TestCase):
+    def test_quick_test_side_passes_workflow_unified_yaml(self) -> None:
+        root = _new_workspace_temp_dir()
+        try:
+            workflow_path = root / "workflow.yaml"
+            unified_path = root / "unified.yaml"
+            _save_yaml(
+                workflow_path,
+                {
+                    "paths": {
+                        "camera_config": str(root / "cameras.yaml"),
+                        "face_stereo_yaml": str(root / "face_stereo.yaml"),
+                        "eye_detector_config": str(root / "eye_detector.yaml"),
+                        "unified_yaml": str(unified_path),
+                    }
+                },
+            )
+            _save_yaml(root / "eye_detector.yaml", {"detector": {"method": "eye"}})
+
+            with patch("anti_glare.pipelines.side_test.run_side_local_test", return_value={"ok": True}) as mocked_run:
+                quick_test_side(workflow_path, "face")
+
+            self.assertEqual(mocked_run.call_args.kwargs["unified_yaml_path"], unified_path)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_load_unified_transform_uses_side_specific_world_transform(self) -> None:
+        root = _new_workspace_temp_dir()
+        try:
+            unified_path = root / "unified.yaml"
+            _save_yaml(
+                unified_path,
+                {
+                    "world_frame": "line_world",
+                    "observability_ok": True,
+                    "T_face_to_world": {
+                        "R": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                        "t": [1.0, 2.0, 3.0],
+                    },
+                    "T_light_to_world": {
+                        "R": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                        "t": [4.0, 5.0, 6.0],
+                    },
+                },
+            )
+
+            loaded = _load_unified_transform_for_side(unified_path, "light")
+
+            self.assertIsNotNone(loaded)
+            transform, frame = loaded
+            self.assertEqual(frame, "line_world")
+            self.assertEqual(transform.apply([1.0, 1.0, 1.0]).tolist(), [5.0, 6.0, 7.0])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_load_unified_transform_ignores_unobservable_file(self) -> None:
+        root = _new_workspace_temp_dir()
+        try:
+            unified_path = root / "unified.yaml"
+            _save_yaml(
+                unified_path,
+                {
+                    "observability_ok": False,
+                    "T_face_to_world": {
+                        "R": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                        "t": [1.0, 2.0, 3.0],
+                    },
+                },
+            )
+
+            self.assertIsNone(_load_unified_transform_for_side(unified_path, "face"))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
     def test_light_prefers_detector_config_when_available(self) -> None:
         root = _new_workspace_temp_dir()
         try:

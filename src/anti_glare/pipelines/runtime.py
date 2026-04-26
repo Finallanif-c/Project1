@@ -10,20 +10,31 @@ import numpy as np
 
 from anti_glare.capture.binding import ROLE_ORDER, make_mosaic
 from anti_glare.capture.sources import placeholder_frame, release_sources
-from anti_glare.config_io import load_yaml
+from anti_glare.config_io import load_yaml, save_yaml
 from anti_glare.detection.bright_spot import draw_detection
 from anti_glare.detection.dispatch import detect_target
+from anti_glare.detection.eye_center import EYE_POINT_KEYS, eye_points_from_detection
 from anti_glare.detection.triangulation import StereoTriangulator
 from anti_glare.display.overlay import SpotOverlayDisplay
 from anti_glare.mapping.screen import compute_screen_hit, load_screen_config
 from anti_glare.types import DetectionResult, Transform
 from anti_glare.utils.smoothing import ema
-from anti_glare.utils.ui import wait_for_quit_key
+from anti_glare.utils.ui import is_quit_key
 
 try:  # pragma: no cover - platform-specific convenience
     import msvcrt
 except ImportError:  # pragma: no cover - non-Windows fallback
     msvcrt = None
+
+
+SCREEN_ADJUST_KEYS = {
+    "x": np.asarray([1.0, 0.0, 0.0], dtype=np.float64),
+    "X": np.asarray([-1.0, 0.0, 0.0], dtype=np.float64),
+    "y": np.asarray([0.0, 1.0, 0.0], dtype=np.float64),
+    "Y": np.asarray([0.0, -1.0, 0.0], dtype=np.float64),
+    "z": np.asarray([0.0, 0.0, 1.0], dtype=np.float64),
+    "Z": np.asarray([0.0, 0.0, -1.0], dtype=np.float64),
+}
 
 
 def _load_transform(yaml_path: str | Path, key: str) -> Transform:
@@ -92,10 +103,17 @@ def _default_light_detector() -> dict[str, Any]:
         "threshold_update_interval": 10,
         "threshold_k": 2.0,
         "threshold_min": 180.0,
-        "threshold_max": 255.0,
+        "threshold_max": 254.0,
+        "seed_percentile": 99.7,
+        "seed_percentile_margin": 2.0,
         "expand_k": 1.0,
         "expand_min": 150.0,
         "expand_max": 245.0,
+        "use_local_contrast": False,
+        "local_background_ksize": 41,
+        "min_local_contrast": 8.0,
+        "min_expand_local_contrast": 2.0,
+        "seed_close_kernel": 3,
         "expand_padding": 6,
         "expand_connect_kernel": 3,
         "min_area": 5,
@@ -122,19 +140,175 @@ def _smooth_pixel_list(
     return smoothed
 
 
-def _console_requested_exit() -> bool:
+def _console_key_events() -> list[str]:
     if msvcrt is None:
-        return False
-    requested = False
+        return []
+    events: list[str] = []
     while msvcrt.kbhit():
         key = msvcrt.getwch()
-        if key in {"q", "Q", "\x1b"}:
-            requested = True
-    return requested
+        if key in {"\x00", "\xe0"}:
+            if msvcrt.kbhit():
+                msvcrt.getwch()
+            continue
+        events.append(key)
+    return events
+
+
+def _is_quit_event(key: str) -> bool:
+    return key in {"q", "Q", "\x1b", "Escape"}
+
+
+def _cv2_key_event(key_code: int) -> str | None:
+    if key_code == 255:
+        return None
+    if key_code == 27:
+        return "\x1b"
+    if 0 <= key_code <= 0x10FFFF:
+        try:
+            return chr(key_code)
+        except ValueError:
+            return None
+    return None
+
+
+def _screen_corners(screen_cfg: dict[str, Any]) -> dict[str, np.ndarray]:
+    corners = screen_cfg["screen"]["corners_world"]
+    return {name: np.asarray(corners[name], dtype=np.float64) for name in ("C0", "C1", "C2", "C3")}
+
+
+def _translate_screen(screen_cfg: dict[str, Any], delta: np.ndarray) -> None:
+    corners = _screen_corners(screen_cfg)
+    for name, corner in corners.items():
+        screen_cfg["screen"]["corners_world"][name] = (corner + delta).tolist()
+
+
+def _save_screen_corners(screen_yaml: str | Path, screen_cfg: dict[str, Any]) -> None:
+    saved_cfg = load_yaml(screen_yaml)
+    saved_cfg.setdefault("screen", {})
+    saved_cfg["screen"]["width_px"] = int(screen_cfg["screen"]["width_px"])
+    saved_cfg["screen"]["height_px"] = int(screen_cfg["screen"]["height_px"])
+    saved_cfg["screen"]["corners_world"] = {
+        name: np.asarray(value, dtype=np.float64).tolist()
+        for name, value in screen_cfg["screen"]["corners_world"].items()
+    }
+    save_yaml(screen_yaml, saved_cfg)
+
+
+def _handle_screen_adjustment_keys(
+    keys: list[str],
+    screen_cfg: dict[str, Any],
+    screen_yaml: str | Path,
+    step_m: float,
+) -> tuple[bool, np.ndarray, str | None]:
+    requested_exit = False
+    total_delta = np.zeros(3, dtype=np.float64)
+    message: str | None = None
+    for key in keys:
+        if _is_quit_event(key):
+            requested_exit = True
+            continue
+        if key in SCREEN_ADJUST_KEYS:
+            delta = SCREEN_ADJUST_KEYS[key] * step_m
+            _translate_screen(screen_cfg, delta)
+            total_delta += delta
+            message = f"screen moved ({delta[0]:+.3f}, {delta[1]:+.3f}, {delta[2]:+.3f}) m"
+        elif key in {"s", "S"}:
+            _save_screen_corners(screen_yaml, screen_cfg)
+            message = f"screen saved to {screen_yaml}"
+    return requested_exit, total_delta, message
+
+
+def _with_screen_adjustment_status(
+    status_text: str,
+    enabled: bool,
+    offset: np.ndarray,
+    message: str | None,
+) -> str:
+    if not enabled:
+        return status_text
+    adjusted = (
+        f"{status_text} screen_offset="
+        f"({offset[0]:+.3f},{offset[1]:+.3f},{offset[2]:+.3f})m"
+    )
+    if message:
+        adjusted = f"{adjusted} {message}"
+    return adjusted
 
 
 def _failed_detection(reason: str, method: str) -> DetectionResult:
     return DetectionResult(success=False, point=None, confidence=0.0, method=method, reason=reason)
+
+
+def _point_detection(base: DetectionResult, point: np.ndarray, label: str) -> DetectionResult:
+    return DetectionResult(
+        True,
+        np.asarray(point, dtype=np.float64),
+        base.confidence,
+        f"{base.method}:{label}",
+        debug={"source_method": base.method, "point_label": label},
+    )
+
+
+def _triangulate_face_eye_worlds(
+    triangulator: StereoTriangulator,
+    left_detection: DetectionResult,
+    right_detection: DetectionResult,
+    transform: Transform,
+) -> list[np.ndarray]:
+    left_eye_points = eye_points_from_detection(left_detection)
+    right_eye_points = eye_points_from_detection(right_detection)
+    eye_worlds: list[np.ndarray] = []
+    for eye_key in EYE_POINT_KEYS:
+        left_point = left_eye_points.get(eye_key)
+        right_point = right_eye_points.get(eye_key)
+        if left_point is None or right_point is None:
+            continue
+        tri = triangulator.triangulate(
+            _point_detection(left_detection, left_point, eye_key),
+            _point_detection(right_detection, right_point, eye_key),
+        )
+        if tri.success and tri.point_3d is not None:
+            eye_worlds.append(transform.apply(tri.point_3d))
+    return eye_worlds
+
+
+def _smooth_point_list(
+    previous: list[np.ndarray] | None,
+    current: list[np.ndarray],
+    alpha: float,
+) -> list[np.ndarray]:
+    if not current:
+        return []
+    if not previous:
+        return [np.asarray(point, dtype=np.float64) for point in current]
+    count = min(len(previous), len(current))
+    smoothed = [ema(previous[idx], current[idx], alpha) for idx in range(count)]
+    if len(current) > count:
+        smoothed.extend(np.asarray(point, dtype=np.float64) for point in current[count:])
+    return smoothed
+
+
+def _light_shape_from_detection(detection: DetectionResult, display_cfg: dict[str, Any]) -> list[tuple[float, float]] | None:
+    contour = detection.debug.get("contour")
+    if not contour or detection.point is None:
+        return None
+    points = np.asarray(contour, dtype=np.float64).reshape(-1, 2)
+    if points.shape[0] < 3:
+        return None
+    center = np.asarray(detection.point, dtype=np.float64).reshape(2)
+    offsets = points - center.reshape(1, 2)
+    max_radius = float(np.max(np.linalg.norm(offsets, axis=1)))
+    if max_radius <= 1e-6:
+        return None
+    scale = float(display_cfg.get("light_shape_scale", 1.0))
+    min_radius = float(display_cfg.get("min_light_shape_radius_px", 8.0))
+    if max_radius * scale < min_radius:
+        scale = min_radius / max_radius
+    max_points = max(8, int(display_cfg.get("max_light_shape_points", 64)))
+    if len(offsets) > max_points:
+        step = int(np.ceil(len(offsets) / max_points))
+        offsets = offsets[::step]
+    return [(float(dx * scale), float(dy * scale)) for dx, dy in offsets]
 
 
 def _read_sources_parallel(
@@ -161,6 +335,13 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
     face_triangulator = StereoTriangulator(face_stereo_yaml)
     light_triangulator = StereoTriangulator(light_stereo_yaml)
     screen_cfg = load_screen_config(screen_yaml)
+    display_cfg = dict(screen_cfg.get("display", {}))
+    display_cfg.update(runtime_cfg.get("display_override", {}))
+    display_cfg["screen_width_px"] = int(screen_cfg["screen"]["width_px"])
+    display_cfg["screen_height_px"] = int(screen_cfg["screen"]["height_px"])
+    screen_cfg["display"] = display_cfg
+    screen_adjustment_enabled = bool(display_cfg.get("screen_adjustment_enabled", False))
+    screen_adjustment_step_m = abs(float(display_cfg.get("screen_adjustment_step_m", 0.005)))
 
     detector_face = runtime_cfg.get("detectors", {}).get("face", _default_face_detector())
     detector_light = runtime_cfg.get("detectors", {}).get("light", _default_light_detector())
@@ -176,20 +357,41 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
     idle_sleep_s = max(0.0, float(threading_cfg.get("idle_sleep_s", 0.01)))
     cv2.setNumThreads(opencv_num_threads)
 
-    overlay = SpotOverlayDisplay(screen_cfg.get("display", {}))
+    overlay = SpotOverlayDisplay(display_cfg)
     preview_window = "runtime_preview"
     if show_preview:
         cv2.namedWindow(preview_window, cv2.WINDOW_NORMAL)
 
     face_world_smooth: np.ndarray | None = None
+    face_eye_world_smooth: list[np.ndarray] = []
     pixel_smooth: list[np.ndarray] = []
     missing_face_frames = 0
     roles = ROLE_ORDER.copy()
+    screen_adjustment_offset = np.zeros(3, dtype=np.float64)
+    screen_adjustment_message: str | None = None
 
     try:
         with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="runtime") as executor:
             while True:
-                if overlay.should_close() or _console_requested_exit():
+                if overlay.should_close():
+                    break
+                input_events = _console_key_events()
+                input_events.extend(overlay.pop_key_events())
+                if screen_adjustment_enabled:
+                    requested_exit, offset_delta, message = _handle_screen_adjustment_keys(
+                        input_events,
+                        screen_cfg,
+                        screen_yaml,
+                        screen_adjustment_step_m,
+                    )
+                    if np.any(offset_delta):
+                        screen_adjustment_offset += offset_delta
+                        pixel_smooth = []
+                    if message:
+                        screen_adjustment_message = message
+                    if requested_exit:
+                        break
+                elif any(_is_quit_event(key) for key in input_events):
                     break
                 packets = _read_sources_parallel(sources, roles, executor)
                 missing_roles = [role for role, packet in packets.items() if packet is None]
@@ -207,20 +409,33 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
                 det_light_left = _failed_detection("camera_missing", method=str(detector_light.get("method", "global_threshold")))
                 det_light_right = _failed_detection("camera_missing", method=str(detector_light.get("method", "global_threshold")))
 
+                detection_futures: dict[str, Future[DetectionResult]] = {}
                 if face_packets_ready and frame_face_left is not None and frame_face_right is not None:
-                    future_face_left = executor.submit(detect_target, frame_face_left, detector_face, "eye")
-                    future_face_right = executor.submit(detect_target, frame_face_right, detector_face, "eye")
-                    det_face_left = future_face_left.result()
-                    det_face_right = future_face_right.result()
+                    detection_futures["face_left"] = executor.submit(detect_target, frame_face_left, detector_face, "eye")
+                    detection_futures["face_right"] = executor.submit(detect_target, frame_face_right, detector_face, "eye")
                 if light_packets_ready and frame_light_left is not None and frame_light_right is not None:
                     detector_light_left = dict(detector_light)
                     detector_light_left["state_key"] = "runtime_light_left"
                     detector_light_right = dict(detector_light)
                     detector_light_right["state_key"] = "runtime_light_right"
-                    future_light_left = executor.submit(detect_target, frame_light_left, detector_light_left, "bright_spot")
-                    future_light_right = executor.submit(detect_target, frame_light_right, detector_light_right, "bright_spot")
-                    det_light_left = future_light_left.result()
-                    det_light_right = future_light_right.result()
+                    detection_futures["light_left"] = executor.submit(
+                        detect_target,
+                        frame_light_left,
+                        detector_light_left,
+                        "bright_spot",
+                    )
+                    detection_futures["light_right"] = executor.submit(
+                        detect_target,
+                        frame_light_right,
+                        detector_light_right,
+                        "bright_spot",
+                    )
+                if "face_left" in detection_futures:
+                    det_face_left = detection_futures["face_left"].result()
+                    det_face_right = detection_futures["face_right"].result()
+                if "light_left" in detection_futures:
+                    det_light_left = detection_futures["light_left"].result()
+                    det_light_right = detection_futures["light_right"].result()
 
                 face_reason = "camera_missing" if not face_packets_ready else "face_missing"
                 light_reason = "camera_missing" if not light_packets_ready else "no_glare_region"
@@ -229,50 +444,71 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
                     tri_face = face_triangulator.triangulate(det_face_left, det_face_right)
                     if tri_face.success and tri_face.point_3d is not None:
                         face_world = T_face_to_world.apply(tri_face.point_3d)
+                        face_eye_worlds = _triangulate_face_eye_worlds(
+                            face_triangulator,
+                            det_face_left,
+                            det_face_right,
+                            T_face_to_world,
+                        )
                         face_reason = "ok"
                     else:
                         face_world = None
+                        face_eye_worlds = []
                         face_reason = tri_face.reason or "face_missing"
                 else:
                     face_world = None
+                    face_eye_worlds = []
 
                 light_world: np.ndarray | None = None
+                light_shape = None
                 if light_packets_ready:
                     tri_light = light_triangulator.triangulate(det_light_left, det_light_right)
                     if tri_light.success and tri_light.point_3d is not None:
                         light_world = T_light_to_world.apply(tri_light.point_3d)
+                        light_shape = _light_shape_from_detection(det_light_left, display_cfg)
                         light_reason = "ok"
                     else:
                         light_reason = tri_light.reason or "no_glare_region"
 
                 if face_world is not None:
                     face_world_smooth = ema(face_world_smooth, face_world, alpha_3d)
+                    face_eye_world_smooth = _smooth_point_list(face_eye_world_smooth, face_eye_worlds, alpha_3d)
                     missing_face_frames = 0
                 else:
                     missing_face_frames += 1
                     if missing_face_frames > max_missing_face_frames:
                         face_world_smooth = None
+                        face_eye_world_smooth = []
                         pixel_smooth = []
                 face_is_held = face_world is None and face_world_smooth is not None
 
                 valid_pixels: list[tuple[float, float]] = []
                 last_reason = "hidden"
                 if face_world_smooth is not None and light_world is not None:
-                    hit = compute_screen_hit(face_world_smooth, light_world, screen_cfg)
-                    if hit.valid and hit.pixel is not None:
-                        valid_pixels.append(hit.pixel)
-                    elif hit.reason:
-                        last_reason = hit.reason
+                    hit_eye_worlds = face_eye_world_smooth or [face_world_smooth]
+                    for eye_world in hit_eye_worlds:
+                        hit = compute_screen_hit(eye_world, light_world, screen_cfg)
+                        if hit.valid and hit.pixel is not None:
+                            valid_pixels.append(hit.pixel)
+                        elif hit.reason:
+                            last_reason = hit.reason
 
                 if missing_roles:
                     last_reason = f"camera_missing:{','.join(missing_roles)}"
 
                 pixel_smooth = _smooth_pixel_list(pixel_smooth, valid_pixels, alpha_px)
                 overlay_pixels = [(float(pixel[0]), float(pixel[1])) for pixel in pixel_smooth]
+                overlay_shapes = [light_shape for _ in overlay_pixels] if light_shape else None
                 if face_world_smooth is None:
                     status_text = face_reason
                     if missing_roles:
                         status_text = f"{status_text} camera_missing:{','.join(missing_roles)}"
+                    status_text = _with_screen_adjustment_status(
+                        status_text,
+                        screen_adjustment_enabled,
+                        screen_adjustment_offset,
+                        screen_adjustment_message,
+                    )
                     overlay.update(None, status_text=status_text)
                 elif overlay_pixels:
                     status_text = f"hits={len(overlay_pixels)}"
@@ -280,11 +516,23 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
                         status_text += " face_held"
                     if missing_roles:
                         status_text += " camera_partial"
-                    overlay.update(overlay_pixels, status_text=status_text)
+                    status_text = _with_screen_adjustment_status(
+                        status_text,
+                        screen_adjustment_enabled,
+                        screen_adjustment_offset,
+                        screen_adjustment_message,
+                    )
+                    overlay.update(overlay_pixels, status_text=status_text, shapes=overlay_shapes)
                 else:
                     status_text = last_reason if light_world is not None else light_reason
                     if face_is_held:
                         status_text += " face_held"
+                    status_text = _with_screen_adjustment_status(
+                        status_text,
+                        screen_adjustment_enabled,
+                        screen_adjustment_offset,
+                        screen_adjustment_message,
+                    )
                     overlay.update(None, status_text=status_text)
 
                 if show_preview:
@@ -331,8 +579,24 @@ def run_tracking_pipeline(sources: dict[str, Any], face_stereo_yaml: str | Path,
                         2,
                     )
                     cv2.imshow(preview_window, mosaic)
-                    if wait_for_quit_key():
-                        break
+                    key_event = _cv2_key_event(cv2.waitKey(1) & 0xFF)
+                    if key_event is not None:
+                        if screen_adjustment_enabled:
+                            requested_exit, offset_delta, message = _handle_screen_adjustment_keys(
+                                [key_event],
+                                screen_cfg,
+                                screen_yaml,
+                                screen_adjustment_step_m,
+                            )
+                            if np.any(offset_delta):
+                                screen_adjustment_offset += offset_delta
+                                pixel_smooth = []
+                            if message:
+                                screen_adjustment_message = message
+                            if requested_exit:
+                                break
+                        elif is_quit_key(ord(key_event) if len(key_event) == 1 else 0):
+                            break
                 elif missing_roles and idle_sleep_s > 0.0:
                     time.sleep(idle_sleep_s)
     finally:

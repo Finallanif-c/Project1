@@ -203,6 +203,37 @@ class GuiTaskBuilderTests(unittest.TestCase):
             ],
         )
 
+    def test_quick_run_live_test_includes_zoom_and_camera_overrides(self) -> None:
+        args = build_cli_args(
+            task_key="quick_run_live_test",
+            workflow_config="configs/simple_workflow.yaml",
+            values={
+                "screen_zoom": "3",
+                "face_exposure": "-6",
+                "light_exposure": "-8",
+                "face_backlight": "2",
+                "light_backlight": "3",
+            },
+        )
+        self.assertEqual(
+            args,
+            [
+                "quick-run-live-test",
+                "--workflow-config",
+                "configs/simple_workflow.yaml",
+                "--screen-zoom",
+                "3",
+                "--face-exposure",
+                "-6",
+                "--light-exposure",
+                "-8",
+                "--face-backlight",
+                "2",
+                "--light-backlight",
+                "3",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

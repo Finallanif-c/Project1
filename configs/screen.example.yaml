@@ -1,27 +1,31 @@
 screen:
-  width_px: 1920
-  height_px: 1080
+  width_px: 1280
+  height_px: 800
   corners_world:
     C0:
-    - 0.0
-    - 0.0
-    - 0.0
+    - -0.082
+    - -0.304
+    - 0.038
     C1:
-    - 0.53
-    - 0.0
-    - 0.0
+    - 0.135
+    - -0.298
+    - 0.028
     C2:
-    - 0.53
-    - -0.3
-    - 0.0
+    - 0.135
+    - -0.303
+    - 0.173
     C3:
-    - 0.0
-    - -0.3
-    - 0.0
+    - -0.081
+    - -0.310
+    - 0.173
 display:
   monitor_index: 0
   fullscreen: true
   spot_radius_px: 80.0
   edge_softness_px: 20.0
-  invert_y: false
+  light_shape_scale: 1.0
+  min_light_shape_radius_px: 8.0
+  invert_y: true
   debug_visualization: true
+  test_screen_centered: false
+  test_screen_zoom: 1.0

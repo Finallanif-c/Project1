@@ -4,7 +4,7 @@ detector:
   # `method`：灯光检测方法，当前统一为全局阈值+轮廓扩展。
   method: "global_threshold"
   # `min_confidence`：低于这个置信度的结果会直接判为无效。
-  min_confidence: 0.45
+  min_confidence: 0.8
 
   # `blur_ksize`：阈值计算前的高斯模糊核大小，0 表示关闭。
   blur_ksize: 0
@@ -18,18 +18,26 @@ detector:
   # `threshold_update_interval`：每隔多少帧重新计算一次全局阈值。
   threshold_update_interval: 10
   # `threshold_k`：高阈值公式 `mean + k * std` 中的 `k`。
-  threshold_k: 2.0
+  threshold_k: 7.0
   # `threshold_min`：高阈值下限，防止暗场时阈值过低。
-  threshold_min: 180.0
+  threshold_min: 180
   # `threshold_max`：高阈值上限，防止阈值超出有效范围。
-  threshold_max: 255.0
+  threshold_max: 253.0
+
+  seed_percentile: 99.7
+  seed_percentile_margin: 2.0
 
   # `expand_k`：低阈值公式 `mean + k * std` 中的 `k`，用于扩展轮廓。
   expand_k: 0.6
   # `expand_min`：低阈值下限，防止轮廓扩展到过多背景。
-  expand_min: 150.0
+  expand_min: 190.0
   # `expand_max`：低阈值上限，防止扩展阈值过高。
   expand_max: 245.0
+  use_local_contrast: false
+  local_background_ksize: 41
+  min_local_contrast: 8.0
+  min_expand_local_contrast: 2.0
+  seed_close_kernel: 3
   # `expand_padding`：围绕高阈值轮廓继续搜索时的边缘留白像素数。
   expand_padding: 6
   # `expand_connect_kernel`：判定低阈值区域与种子轮廓相连时使用的连接核大小。
@@ -38,7 +46,7 @@ detector:
   # `min_area`：扩展后轮廓允许的最小面积，单位为原图像素。
   min_area: 30
   # `max_area`：扩展后轮廓允许的最大面积，单位为原图像素。
-  max_area: 5000
+  max_area: 50000
   # `max_candidates`：最多保留多少个亮点候选。
   max_candidates: 6
   # `confidence_scale`：把内部得分归一化到 0~1 置信度时的缩放因子。

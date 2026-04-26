@@ -39,8 +39,14 @@ def build_screen_config(
             "fullscreen": True,
             "spot_radius_px": 80,
             "edge_softness_px": 20,
+            "light_shape_scale": 1.0,
+            "min_light_shape_radius_px": 8.0,
             "invert_y": False,
             "debug_visualization": True,
+            "test_screen_centered": False,
+            "test_screen_zoom": 1.0,
+            "screen_adjustment_enabled": False,
+            "screen_adjustment_step_m": 0.005,
         },
     }
     if display_cfg:

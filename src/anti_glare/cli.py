@@ -25,6 +25,7 @@ from anti_glare.pipelines.simple_workflow import (
     quick_record_board,
     quick_record_unified,
     quick_run_live,
+    quick_run_live_test,
     quick_set_screen_config,
     quick_unify,
     resolve_workflow_runtime_paths,
@@ -130,11 +131,12 @@ def build_parser() -> argparse.ArgumentParser:
     reconstruct_parser.add_argument("--output", required=True)
     reconstruct_parser.add_argument("--preview", action="store_true")
 
-    side_test_parser = subparsers.add_parser("test-side-stereo", help="Test one stereo side in its own local coordinate frame.")
+    side_test_parser = subparsers.add_parser("test-side-stereo", help="Test one stereo side; use unified coordinates when a valid unified calibration is provided.")
     side_test_parser.add_argument("--side", choices=["face", "light"], required=True)
     side_test_parser.add_argument("--camera-config", default="configs/cameras.yaml")
     side_test_parser.add_argument("--stereo", required=True)
     side_test_parser.add_argument("--detector-config", required=True)
+    side_test_parser.add_argument("--unified")
     side_test_parser.add_argument("--output")
     side_test_parser.add_argument("--exposure", type=float)
     side_test_parser.add_argument("--backlight", type=float)
@@ -251,11 +253,19 @@ def build_parser() -> argparse.ArgumentParser:
     quick_live_parser.add_argument("--face-backlight", type=float)
     quick_live_parser.add_argument("--light-backlight", type=float)
 
+    quick_live_test_parser = subparsers.add_parser("quick-run-live-test", help="Simple workflow: run live pipeline with centered zoomed screen test overlay.")
+    quick_live_test_parser.add_argument("--workflow-config", default="configs/simple_workflow.yaml")
+    quick_live_test_parser.add_argument("--screen-zoom", type=float, default=2.0)
+    quick_live_test_parser.add_argument("--face-exposure", type=float)
+    quick_live_test_parser.add_argument("--light-exposure", type=float)
+    quick_live_test_parser.add_argument("--face-backlight", type=float)
+    quick_live_test_parser.add_argument("--light-backlight", type=float)
+
     quick_demo_parser = subparsers.add_parser("quick-demo-recording", help="Simple workflow: replay one recorded four-camera directory with workflow-resolved calibration.")
     quick_demo_parser.add_argument("--workflow-config", default="configs/simple_workflow.yaml")
     quick_demo_parser.add_argument("--video-dir", required=True)
 
-    quick_test_parser = subparsers.add_parser("quick-test-side", help="Simple workflow: test face/light stereo in that side's own local frame.")
+    quick_test_parser = subparsers.add_parser("quick-test-side", help="Simple workflow: test face/light stereo, using unified coordinates when available.")
     quick_test_parser.add_argument("--workflow-config", default="configs/simple_workflow.yaml")
     quick_test_parser.add_argument("--side", choices=["face", "light"], required=True)
     quick_test_parser.add_argument("--output")
@@ -321,6 +331,7 @@ def main() -> None:
             output_npz=args.output,
             exposure=args.exposure,
             backlight=args.backlight,
+            unified_yaml_path=args.unified,
         )
         return
     if args.command == "solve-unified":
@@ -443,6 +454,16 @@ def main() -> None:
     if args.command == "quick-run-live":
         quick_run_live(
             args.workflow_config,
+            face_exposure=args.face_exposure,
+            light_exposure=args.light_exposure,
+            face_backlight=args.face_backlight,
+            light_backlight=args.light_backlight,
+        )
+        return
+    if args.command == "quick-run-live-test":
+        quick_run_live_test(
+            args.workflow_config,
+            screen_zoom=args.screen_zoom,
             face_exposure=args.face_exposure,
             light_exposure=args.light_exposure,
             face_backlight=args.face_backlight,
